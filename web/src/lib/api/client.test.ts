@@ -73,6 +73,20 @@ describe("authFetch", () => {
     setSessionExpiredHandler(null);
   });
 
+  it("fails like an offline request (no sign-out) when the refresh hits a network error", async () => {
+    setAccessToken("expired-token");
+    meAcceptsOnly("fresh-token");
+    server.use(http.post(`${API}/refresh`, () => HttpResponse.error()));
+    const onExpired = vi.fn();
+    setSessionExpiredHandler(onExpired);
+
+    await expect(api.GET("/api/v1/users/me")).rejects.toBeInstanceOf(TypeError);
+
+    expect(onExpired).not.toHaveBeenCalled();
+    expect(getAccessToken()).toBe("expired-token");
+    setSessionExpiredHandler(null);
+  });
+
   it("doesn't refresh a second time when the retried request is still 401", async () => {
     setAccessToken("expired-token");
     meAcceptsOnly("never");

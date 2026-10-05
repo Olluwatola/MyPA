@@ -113,6 +113,12 @@ class CORSSettings(BaseSettings):
     CORS_HEADERS: list[str] = ["*"]
 
 
+class FrontendSettings(BaseSettings):
+    # Base URL of the web app. The integration callbacks (Google email/calendar, Notion)
+    # redirect to fixed paths under it, chosen by the `return_to` cookie set on /connect.
+    FRONTEND_URL: str = "http://localhost:3000"
+
+
 class GoogleOAuthSettings(BaseSettings):
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: SecretStr = SecretStr("")
@@ -140,8 +146,6 @@ class GoogleIntegrationSettings(BaseSettings):
     GOOGLE_GMAIL_CALENDAR_SCOPES: str = (
         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly"
     )
-    # Where the integrations callback redirects the browser after connecting.
-    FRONTEND_INTEGRATIONS_CALLBACK_URL: str = "http://localhost:3000/settings/integrations"
     # Public HTTPS URL Calendar's events.watch() pushes change notifications to.
     GOOGLE_CALENDAR_WEBHOOK_URL: str = "http://localhost:8000/api/v1/webhooks/google/calendar"
 
@@ -247,7 +251,6 @@ class NotionSettings(BaseSettings):
     # subsequent signed delivery (Notion doesn't issue a separate webhook secret).
     NOTION_WEBHOOK_VERIFICATION_TOKEN: SecretStr = SecretStr("")
     NOTION_WEBHOOK_URL: str = "http://localhost:8000/api/v1/webhooks/notion"
-    FRONTEND_NOTION_INTEGRATIONS_CALLBACK_URL: str = "http://localhost:3000/settings/integrations"
 
     # A tenant is only eligible for fallback reconciliation if active within this window
     # — see core/notion/jobs.py::_active_notion_user_ids. Deliberate, temporary substitute
@@ -287,6 +290,7 @@ class Settings(
     RedisQueueSettings,
     EnvironmentSettings,
     CORSSettings,
+    FrontendSettings,
     FileLoggerSettings,
     ConsoleLoggerSettings,
     GoogleOAuthSettings,

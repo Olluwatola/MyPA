@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from .goals import router as goals_router
 from .integrations_google import router as integrations_google_router
 from .integrations_notion import router as integrations_notion_router
+from .integrations_status import router as integrations_status_router
 from .login import router as login_router
 from .logout import router as logout_router
 from .memory import router as memory_router
@@ -31,6 +32,7 @@ router.include_router(onboarding_router)
 router.include_router(telegram_link_router)
 router.include_router(webhooks_telegram_router)
 router.include_router(integrations_notion_router)
+router.include_router(integrations_status_router)
 router.include_router(webhooks_notion_router)
 router.include_router(tasks_router)
 router.include_router(goals_router)

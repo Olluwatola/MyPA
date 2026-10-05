@@ -165,6 +165,31 @@
 
   /* §6.2 Skeletons: gentle 1.6s opacity pulse, no shimmer */
   --animate-pulse: pulse 1.6s ease-in-out infinite;
+
+  /* §6.2 Onboarding completion, the one moment of delight: the check draws (paths use
+     pathLength="1"), then "You're set." rises in. Both are motion-safe only (§6.3). */
+  --animate-draw: draw 600ms var(--ease-out) both;
+  --animate-rise-in: rise-in 400ms var(--ease-out) 300ms both;
+
+  @keyframes draw {
+    from {
+      stroke-dashoffset: 1;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes rise-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
 }
 
 /* Keeps page content clear of the fixed mobile tab bar (plan §7). */

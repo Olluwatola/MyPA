@@ -8,12 +8,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from arq import Retry
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 
 from ...crud.crud_integration_connections import crud_integration_connections
 from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
-from ...crud.crud_users import crud_users
 from ...models.integration_connection import IntegrationConnection
+from ...models.user import User
 from ..config import settings
 from ..crypto import encrypt_token
 from ..db.database import local_session
@@ -288,9 +288,12 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
     A transient outer failure raises `arq.Retry` (exponential backoff) up to
     `ONBOARDING_MAX_TRIES` attempts — the "missing connection" case above is a permanent
     condition retrying can't fix, so it resets `onboarding_status` to `not_started`
-    immediately, unconditionally. Only once transient retries are exhausted does the
-    **outer** except do the same reset, giving the user a real recovery path via the
-    resume endpoint rather than leaving them stuck on `pending` forever."""
+    immediately. Only once transient retries are exhausted does the **outer** except do
+    the same reset, giving the user a real recovery path via the resume endpoint rather
+    than leaving them stuck on `pending` forever.
+
+    Every status write (`ready` or `not_started`) only lands while the user is still
+    `pending` — see `_write_onboarding_result_if_pending`."""
     user_uuid = uuid_pkg.UUID(user_id)
     async with local_session() as db:
         email_connection = await crud_integration_connections.get(
@@ -301,7 +304,7 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
         )
         if not email_connection or not calendar_connection:
             logger.warning(f"Onboarding ingestion: missing connection for user {user_id}, aborting.")
-            await crud_users.update(db=db, object={"onboarding_status": "not_started"}, id=user_uuid)
+            await _write_onboarding_result_if_pending(db, user_uuid, {"onboarding_status": "not_started"})
             return
 
         try:
@@ -376,10 +379,8 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
                 kept = await drop_existing_goal_suggestions(db, user_uuid, result.suggested_goals)
                 suggested_goals = [g.model_dump(mode="json") for g in kept]
 
-            await crud_users.update(
-                db=db,
-                object={"onboarding_status": "ready", "onboarding_suggested_goals": suggested_goals},
-                id=user_uuid,
+            await _write_onboarding_result_if_pending(
+                db, user_uuid, {"onboarding_status": "ready", "onboarding_suggested_goals": suggested_goals}
             )
         except Exception as exc:
             job_try = ctx.get("job_try", 1)
@@ -391,7 +392,17 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
                 f"Onboarding ingestion failed outright for user {user_id} after {job_try} attempts; "
                 "resetting to not_started."
             )
-            await crud_users.update(db=db, object={"onboarding_status": "not_started"}, id=user_uuid)
+            await _write_onboarding_result_if_pending(db, user_uuid, {"onboarding_status": "not_started"})
+
+
+async def _write_onboarding_result_if_pending(db: Any, user_id: uuid_pkg.UUID, values: dict[str, Any]) -> None:
+    """Writes the run's outcome only while the user is still `pending`. The run can take
+    minutes, and the user may have skipped the goals step (`completed`) in the meantime — an
+    unconditional write would flip them back and the app would push them into onboarding
+    again. A plain conditional UPDATE, not FastCRUD's `update()` (which raises when no row
+    matches)."""
+    await db.execute(update(User).where(User.id == user_id, User.onboarding_status == "pending").values(**values))
+    await db.commit()
 
 
 async def renew_watches_before_expiry(ctx: dict[str, Any]) -> None:

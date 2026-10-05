@@ -360,21 +360,49 @@
         ],
         "summary": "Connect Google Integrations",
         "operationId": "connect_google_integrations_api_v1_integrations_google_connect_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "return_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "onboarding",
+                "settings"
+              ],
+              "type": "string",
+              "default": "settings",
+              "title": "Return To"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeUrlRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/integrations/google/callback": {
@@ -383,24 +411,55 @@
           "integrations"
         ],
         "summary": "Google Integrations Callback",
+        "description": "Every outcome redirects back to the frontend (see core/integrations/return_path.py).\n`error` is what Google sends instead of `code` when the user presses Cancel on the\nconsent screen.",
         "operationId": "google_integrations_callback_api_v1_integrations_google_callback_get",
         "parameters": [
           {
             "name": "code",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": "string",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Code"
             }
           },
           {
             "name": "state",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": "string",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "State"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
             }
           },
           {
@@ -417,6 +476,22 @@
                 }
               ],
               "title": "Integrations Oauth State"
+            }
+          },
+          {
+            "name": "integrations_return_to",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Integrations Return To"
             }
           },
           {
@@ -593,7 +668,7 @@
           "onboarding"
         ],
         "summary": "Run Onboarding",
-        "description": "Same action serves the first automatic run (fired from the OAuth callback) and any\nlater resume — always regenerates and overwrites the prior suggestion set.",
+        "description": "Same action serves the first automatic run (fired from the OAuth callback) and any\nlater resume — always regenerates and overwrites the prior suggestion set. Refused once\nonboarding is finished (re-running it from Settings is out of scope).",
         "operationId": "run_onboarding_api_v1_onboarding_run_post",
         "responses": {
           "202": {
@@ -647,7 +722,7 @@
           "onboarding"
         ],
         "summary": "Submit Onboarding Goals",
-        "description": "Zero items in both lists is valid (onboarding is optional per-item) — still marks\n`completed`. `memory_record_id` stays `NULL` for every suggestion-derived goal —\nsynthesis spans many extraction records, not one FK-able one.\n\nA checked suggestion the user already has a goal for is not created again (its open\nmatch gets its blanks filled instead — core/goals/onboarding.py), so the response lists\nonly newly created goals. Typed `additional_goals` are not deduped: like `POST /goals`,\nthe user typed them on purpose.",
+        "description": "Zero items in both lists is valid (onboarding is optional per-item) — still marks\n`completed`. `memory_record_id` stays `NULL` for every suggestion-derived goal —\nsynthesis spans many extraction records, not one FK-able one.\n\nA checked suggestion the user already has a goal for is not created again (its open\nmatch gets its blanks filled instead — core/goals/onboarding.py), so the response lists\nonly newly created goals. Typed `additional_goals` are not deduped: like `POST /goals`,\nthe user typed them on purpose.\n\nAlso the wizard's \"Skip for now\": allowed while the inbox read is still `pending` (or\nfailed back to `not_started`) as long as no suggestions are checked — there are none\nto check until `ready`. A run that finishes after this leaves `completed` alone (its\nwrites are conditional on `pending` — core/integrations/jobs.py).",
         "operationId": "submit_onboarding_goals_api_v1_onboarding_goals_post",
         "requestBody": {
           "content": {
@@ -801,21 +876,49 @@
         ],
         "summary": "Connect Notion Integration",
         "operationId": "connect_notion_integration_api_v1_integrations_notion_connect_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "return_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "onboarding",
+                "settings"
+              ],
+              "type": "string",
+              "default": "settings",
+              "title": "Return To"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeUrlRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/integrations/notion/callback": {
@@ -824,24 +927,55 @@
           "integrations"
         ],
         "summary": "Notion Integrations Callback",
+        "description": "Every outcome redirects back to the frontend (see core/integrations/return_path.py).\n`error` is what Notion sends instead of `code` when the user presses Cancel.",
         "operationId": "notion_integrations_callback_api_v1_integrations_notion_callback_get",
         "parameters": [
           {
             "name": "code",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": "string",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Code"
             }
           },
           {
             "name": "state",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": "string",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "State"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
             }
           },
           {
@@ -858,6 +992,22 @@
                 }
               ],
               "title": "Notion Integrations Oauth State"
+            }
+          },
+          {
+            "name": "integrations_return_to",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Integrations Return To"
             }
           },
           {
@@ -917,6 +1067,32 @@
                   },
                   "type": "object",
                   "title": "Response Disconnect Notion Integration Api V1 Integrations Notion Delete"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/integrations/status": {
+      "get": {
+        "tags": [
+          "integrations"
+        ],
+        "summary": "Read Integration Status",
+        "operationId": "read_integration_status_api_v1_integrations_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationStatusRead"
                 }
               }
             }
@@ -1757,6 +1933,20 @@
   },
   "components": {
     "schemas": {
+      "AuthorizeUrlRead": {
+        "properties": {
+          "authorize_url": {
+            "type": "string",
+            "title": "Authorize Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "authorize_url"
+        ],
+        "title": "AuthorizeUrlRead",
+        "description": "Returned by the Google and Notion `/connect` routes. The SPA calls them with a Bearer\ntoken and then navigates to `authorize_url` itself — a 302 from a `fetch` can't be\nfollowed into a third-party consent screen."
+      },
       "Body_login_for_access_token_api_v1_login_post": {
         "properties": {
           "grant_type": {
@@ -2072,6 +2262,43 @@
         "title": "GoalUpdate",
         "description": "Public input for `PATCH /goals/{id}`. `status` is deliberately absent — it changes\nonly through `PATCH /goals/{id}/status`, the one place that enqueues Notion sync. An\nexplicit `null` clears `description`/`horizon`/`target_date`, but is rejected for the\nnon-nullable `title`."
       },
+      "GoogleIntegrationStatus": {
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "connected"
+        ],
+        "title": "GoogleIntegrationStatus",
+        "description": "`account` is the connected mailbox address (`external_account_identifier`)."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -2112,6 +2339,30 @@
           "timestamp"
         ],
         "title": "HealthCheck"
+      },
+      "IntegrationStatusRead": {
+        "properties": {
+          "email": {
+            "$ref": "#/components/schemas/GoogleIntegrationStatus"
+          },
+          "calendar": {
+            "$ref": "#/components/schemas/GoogleIntegrationStatus"
+          },
+          "telegram": {
+            "$ref": "#/components/schemas/TelegramIntegrationStatus"
+          },
+          "notion": {
+            "$ref": "#/components/schemas/NotionIntegrationStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "calendar",
+          "telegram",
+          "notion"
+        ],
+        "title": "IntegrationStatusRead"
       },
       "MemoryExtractionRecordRead": {
         "properties": {
@@ -2268,6 +2519,48 @@
           "content"
         ],
         "title": "MemoryIngestRequest"
+      },
+      "NotionIntegrationStatus": {
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          },
+          "workspace_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Name"
+          },
+          "shared_page_count": {
+            "type": "integer",
+            "title": "Shared Page Count",
+            "default": 0
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "connected"
+        ],
+        "title": "NotionIntegrationStatus",
+        "description": "`shared_page_count` counts the pages the user picked **and** their sub-pages —\nNotion's search returns both, and both are readable."
       },
       "OnboardingGoalsSubmitRequest": {
         "properties": {
@@ -2924,6 +3217,31 @@
           "id"
         ],
         "title": "TelegramChat"
+      },
+      "TelegramIntegrationStatus": {
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          },
+          "linked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Linked At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "connected"
+        ],
+        "title": "TelegramIntegrationStatus"
       },
       "TelegramLinkUrlRead": {
         "properties": {

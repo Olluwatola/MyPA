@@ -198,7 +198,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Google Integrations Callback */
+        /**
+         * Google Integrations Callback
+         * @description Every outcome redirects back to the frontend (see core/integrations/return_path.py).
+         *     `error` is what Google sends instead of `code` when the user presses Cancel on the
+         *     consent screen.
+         */
         get: operations["google_integrations_callback_api_v1_integrations_google_callback_get"];
         put?: never;
         post?: never;
@@ -254,7 +259,8 @@ export interface paths {
         /**
          * Run Onboarding
          * @description Same action serves the first automatic run (fired from the OAuth callback) and any
-         *     later resume — always regenerates and overwrites the prior suggestion set.
+         *     later resume — always regenerates and overwrites the prior suggestion set. Refused once
+         *     onboarding is finished (re-running it from Settings is out of scope).
          */
         post: operations["run_onboarding_api_v1_onboarding_run_post"];
         delete?: never;
@@ -303,6 +309,11 @@ export interface paths {
          *     match gets its blanks filled instead — core/goals/onboarding.py), so the response lists
          *     only newly created goals. Typed `additional_goals` are not deduped: like `POST /goals`,
          *     the user typed them on purpose.
+         *
+         *     Also the wizard's "Skip for now": allowed while the inbox read is still `pending` (or
+         *     failed back to `not_started`) as long as no suggestions are checked — there are none
+         *     to check until `ready`. A run that finishes after this leaves `completed` alone (its
+         *     writes are conditional on `pending` — core/integrations/jobs.py).
          */
         post: operations["submit_onboarding_goals_api_v1_onboarding_goals_post"];
         delete?: never;
@@ -370,7 +381,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Notion Integrations Callback */
+        /**
+         * Notion Integrations Callback
+         * @description Every outcome redirects back to the frontend (see core/integrations/return_path.py).
+         *     `error` is what Notion sends instead of `code` when the user presses Cancel.
+         */
         get: operations["notion_integrations_callback_api_v1_integrations_notion_callback_get"];
         put?: never;
         post?: never;
@@ -392,6 +407,23 @@ export interface paths {
         post?: never;
         /** Disconnect Notion Integration */
         delete: operations["disconnect_notion_integration_api_v1_integrations_notion_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Integration Status */
+        get: operations["read_integration_status_api_v1_integrations_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -535,6 +567,16 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AuthorizeUrlRead
+         * @description Returned by the Google and Notion `/connect` routes. The SPA calls them with a Bearer
+         *     token and then navigates to `authorize_url` itself — a 302 from a `fetch` can't be
+         *     followed into a third-party consent screen.
+         */
+        AuthorizeUrlRead: {
+            /** Authorize Url */
+            authorize_url: string;
+        };
         /** Body_login_for_access_token_api_v1_login_post */
         Body_login_for_access_token_api_v1_login_post: {
             /** Grant Type */
@@ -651,6 +693,18 @@ export interface components {
             /** Target Date */
             target_date?: string | null;
         };
+        /**
+         * GoogleIntegrationStatus
+         * @description `account` is the connected mailbox address (`external_account_identifier`).
+         */
+        GoogleIntegrationStatus: {
+            /** Connected */
+            connected: boolean;
+            /** Account */
+            account?: string | null;
+            /** Connected At */
+            connected_at?: string | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -666,6 +720,13 @@ export interface components {
             version: string;
             /** Timestamp */
             timestamp: string;
+        };
+        /** IntegrationStatusRead */
+        IntegrationStatusRead: {
+            email: components["schemas"]["GoogleIntegrationStatus"];
+            calendar: components["schemas"]["GoogleIntegrationStatus"];
+            telegram: components["schemas"]["TelegramIntegrationStatus"];
+            notion: components["schemas"]["NotionIntegrationStatus"];
         };
         /** MemoryExtractionRecordRead */
         MemoryExtractionRecordRead: {
@@ -727,6 +788,24 @@ export interface components {
              * @example Remind me to send the invoice to Acme by Friday.
              */
             content: string;
+        };
+        /**
+         * NotionIntegrationStatus
+         * @description `shared_page_count` counts the pages the user picked **and** their sub-pages —
+         *     Notion's search returns both, and both are readable.
+         */
+        NotionIntegrationStatus: {
+            /** Connected */
+            connected: boolean;
+            /** Workspace Name */
+            workspace_name?: string | null;
+            /**
+             * Shared Page Count
+             * @default 0
+             */
+            shared_page_count: number;
+            /** Connected At */
+            connected_at?: string | null;
         };
         /** OnboardingGoalsSubmitRequest */
         OnboardingGoalsSubmitRequest: {
@@ -953,6 +1032,13 @@ export interface components {
         TelegramChat: {
             /** Id */
             id: number;
+        };
+        /** TelegramIntegrationStatus */
+        TelegramIntegrationStatus: {
+            /** Connected */
+            connected: boolean;
+            /** Linked At */
+            linked_at?: string | null;
         };
         /**
          * TelegramLinkUrlRead
@@ -1341,7 +1427,9 @@ export interface operations {
     };
     connect_google_integrations_api_v1_integrations_google_connect_get: {
         parameters: {
-            query?: never;
+            query?: {
+                return_to?: "onboarding" | "settings";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1354,21 +1442,32 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AuthorizeUrlRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
     };
     google_integrations_callback_api_v1_integrations_google_callback_get: {
         parameters: {
-            query: {
-                code: string;
-                state: string;
+            query?: {
+                code?: string | null;
+                state?: string | null;
+                error?: string | null;
             };
             header?: never;
             path?: never;
             cookie?: {
                 integrations_oauth_state?: string | null;
+                integrations_return_to?: string | null;
                 refresh_token?: string | null;
             };
         };
@@ -1606,7 +1705,9 @@ export interface operations {
     };
     connect_notion_integration_api_v1_integrations_notion_connect_get: {
         parameters: {
-            query?: never;
+            query?: {
+                return_to?: "onboarding" | "settings";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1619,21 +1720,32 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AuthorizeUrlRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
     };
     notion_integrations_callback_api_v1_integrations_notion_callback_get: {
         parameters: {
-            query: {
-                code: string;
-                state: string;
+            query?: {
+                code?: string | null;
+                state?: string | null;
+                error?: string | null;
             };
             header?: never;
             path?: never;
             cookie?: {
                 notion_integrations_oauth_state?: string | null;
+                integrations_return_to?: string | null;
                 refresh_token?: string | null;
             };
         };
@@ -1677,6 +1789,26 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+        };
+    };
+    read_integration_status_api_v1_integrations_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationStatusRead"];
                 };
             };
         };

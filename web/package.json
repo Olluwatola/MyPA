@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "e2e": "playwright test",
     "analyze": "next experimental-analyze",
     "gen:api": "node --env-file-if-exists=.env.local scripts/fetch-openapi.mjs && pnpm gen:api:offline",
     "gen:api:offline": "openapi-typescript openapi.json -o src/lib/api/schema.d.ts"
@@ -33,10 +34,12 @@
     "react-hook-form": "^7.88.0",
     "sonner": "^2.0.8",
     "temporal-polyfill": "^1.0.5",
+    "uqr": "^0.1.3",
     "vaul": "^1.1.2",
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "@tailwindcss/postcss": "^4",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^7.0.1",

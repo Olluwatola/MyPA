@@ -36,7 +36,11 @@ async def run_onboarding(
     db: Annotated[AsyncSession, Depends(async_get_db)],
 ) -> dict[str, Any]:
     """Same action serves the first automatic run (fired from the OAuth callback) and any
-    later resume — always regenerates and overwrites the prior suggestion set."""
+    later resume — always regenerates and overwrites the prior suggestion set. Refused once
+    onboarding is finished (re-running it from Settings is out of scope)."""
+    if current_user["onboarding_status"] == "completed":
+        raise BadRequestException("Onboarding is already finished.")
+
     await trigger_onboarding_run(db, current_user["id"])
     return {"onboarding_status": "pending", "onboarding_suggested_goals": None, "onboarding_completed_at": None}
 
@@ -61,9 +65,17 @@ async def submit_onboarding_goals(
     A checked suggestion the user already has a goal for is not created again (its open
     match gets its blanks filled instead — core/goals/onboarding.py), so the response lists
     only newly created goals. Typed `additional_goals` are not deduped: like `POST /goals`,
-    the user typed them on purpose."""
-    if current_user["onboarding_status"] != "ready":
-        raise BadRequestException("Onboarding is not ready for goal submission.")
+    the user typed them on purpose.
+
+    Also the wizard's "Skip for now": allowed while the inbox read is still `pending` (or
+    failed back to `not_started`) as long as no suggestions are checked — there are none
+    to check until `ready`. A run that finishes after this leaves `completed` alone (its
+    writes are conditional on `pending` — core/integrations/jobs.py)."""
+    onboarding_status = current_user["onboarding_status"]
+    if onboarding_status == "completed":
+        raise BadRequestException("Onboarding is already finished.")
+    if payload.checked_suggestions and onboarding_status != "ready":
+        raise BadRequestException("There are no suggested goals to accept yet.")
 
     created: list[dict[str, Any]] = []
     try:

@@ -20,6 +20,7 @@ export function loginUrl(next?: string): string {
 export function guardRedirect(session: Session, area: "app" | "onboarding", pathname: string): string | null {
   switch (session.status) {
     case "loading":
+    case "offline": // can't tell yet; the skeleton stays up until the server is reachable
       return null;
     case "anonymous":
       return session.reason === "logout" ? loginUrl() : loginUrl(pathname);

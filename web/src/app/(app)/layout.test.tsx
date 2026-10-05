@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { LogoutButton } from "@/components/logout-button";
 import { safeNext } from "@/lib/auth/redirects";
 import { navigation } from "@/test/navigation-mock";
+import { serveOnboarding } from "@/test/onboarding-server";
 import { renderWithProviders } from "@/test/render";
 import { API, server } from "@/test/server";
 import OnboardingPage from "../onboarding/page";
@@ -100,13 +101,13 @@ describe("/onboarding guard", () => {
     await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith("/chat"));
   });
 
-  it("shows the page to a user who hasn't finished onboarding", async () => {
-    onboardingStatus("pending");
+  it("shows the wizard to a user who hasn't finished onboarding", async () => {
+    serveOnboarding({ status: "pending" });
 
     renderWithProviders(<OnboardingPage />);
 
-    expect(await screen.findByRole("heading", { name: "Welcome, Ada." })).toBeInTheDocument();
-    expect(navigation.replace).not.toHaveBeenCalled();
+    expect(await screen.findByRole("heading", { name: "Connect your email and calendar." })).toBeInTheDocument();
+    expect(navigation.replace).not.toHaveBeenCalledWith("/chat");
   });
 });
 

@@ -34,6 +34,14 @@ class IntegrationConnection(TimestampSchema, IntegrationConnectionBase, UUIDSche
     channel_token: str | None = None
 
 
+class AuthorizeUrlRead(BaseModel):
+    """Returned by the Google and Notion `/connect` routes. The SPA calls them with a Bearer
+    token and then navigates to `authorize_url` itself — a 302 from a `fetch` can't be
+    followed into a third-party consent screen."""
+
+    authorize_url: str
+
+
 class IntegrationConnectionRead(BaseModel):
     """Public response shape — deliberately omits `access_token`/`refresh_token`/
     `channel_token` ciphertext. Exists for tests and a future Settings-page route; no

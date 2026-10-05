@@ -23,8 +23,11 @@ export const STALE_TIME = {
 export const queryKeys = {
   me: ["users", "me"],
   onboardingStatus: ["onboarding", "status"],
+  integrations: ["integrations", "status"],
+  telegramLink: ["telegram", "link"],
   goals: {
     all: ["goals"],
+    emailCount: ["goals", "emailCount"],
     lists: ["goals", "list"],
     list: (view: string) => ["goals", "list", view],
     detail: (id: string) => ["goals", "detail", id],
@@ -57,9 +60,11 @@ export function makeQueryClient(): QueryClient {
       },
     },
     // PRD §7: mutation failures are a toast, never a full-page error. While offline, TanStack's
-    // default networkMode ("online") pauses mutations instead of failing them.
+    // default networkMode ("online") pauses mutations instead of failing them. A mutation whose
+    // form shows its own inline error sets `meta: { inlineError: true }` to skip the toast.
     mutationCache: new MutationCache({
-      onError: (error) => {
+      onError: (error, _variables, _context, mutation) => {
+        if (mutation.meta?.inlineError) return;
         toast.error(errorMessage(error));
       },
     }),

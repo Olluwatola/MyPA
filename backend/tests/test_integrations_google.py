@@ -6,9 +6,11 @@ test_oauth_google.py."""
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+from fastapi import Response
 from uuid6 import uuid7
 
 from src.app.api.v1.integrations_google import (
@@ -16,56 +18,142 @@ from src.app.api.v1.integrations_google import (
     disconnect_google_integration,
     google_integrations_callback,
 )
-from src.app.core.exceptions.http_exceptions import NotFoundException, UnauthorizedException
+from src.app.core.config import settings
+from src.app.core.exceptions.http_exceptions import NotFoundException
 
 MODULE = "src.app.api.v1.integrations_google"
 
 
+def _signed_in(user_id, onboarding_status="pending"):
+    """Patches for a valid refresh cookie that resolves to a user."""
+    payload = type("P", (), {"sub": str(user_id)})()
+    mock_users_crud = patch(f"{MODULE}.crud_users")
+    return (
+        patch(f"{MODULE}.verify_token", new=AsyncMock(return_value=payload)),
+        mock_users_crud,
+        {"id": user_id, "onboarding_status": onboarding_status},
+    )
+
+
+def _location(response) -> tuple[str, dict[str, list[str]]]:
+    parsed = urlparse(response.headers["location"])
+    return parsed.path, parse_qs(parsed.query)
+
+
+def _cleared_cookies(response) -> set[str]:
+    """Names of cookies the response deletes (Max-Age=0)."""
+    cookies = [value.decode() for key, value in response.raw_headers if key == b"set-cookie"]
+    return {cookie.split("=", 1)[0] for cookie in cookies if "Max-Age=0" in cookie}
+
+
 class TestConnect:
     @pytest.mark.asyncio
-    async def test_sets_state_cookie_and_redirects(self, current_user_dict):
-        response = await connect_google_integrations(current_user=current_user_dict)
-        assert response.status_code == 307
-        assert "integrations_oauth_state" in response.headers.get("set-cookie", "")
+    async def test_returns_authorize_url_and_sets_both_cookies(self, current_user_dict):
+        response = Response()
+        result = await connect_google_integrations(
+            response=response, current_user=current_user_dict, return_to="onboarding"
+        )
+
+        assert result["authorize_url"].startswith("https://accounts.google.com/")
+        cookies = [value.decode() for key, value in response.raw_headers if key == b"set-cookie"]
+        assert any(c.startswith("integrations_oauth_state=") for c in cookies)
+        assert any(c.startswith("integrations_return_to=onboarding") for c in cookies)
+        assert all("HttpOnly" in c and "Path=/api/v1/integrations/google" in c for c in cookies)
 
 
 class TestCallback:
     @pytest.mark.asyncio
-    async def test_state_mismatch_rejected(self, mock_db):
-        with pytest.raises(UnauthorizedException, match="Invalid OAuth state."):
-            await google_integrations_callback(
-                code="abc", state="expected", db=mock_db, oauth_state="different", refresh_token_cookie="rt"
-            )
+    async def test_denied_consent_redirects_back_to_onboarding(self, mock_db):
+        response = await google_integrations_callback(
+            db=mock_db, error="access_denied", state="s", oauth_state="s", return_to="onboarding"
+        )
+
+        assert response.status_code == 307
+        path, query = _location(response)
+        assert path == "/onboarding"
+        assert query == {"step": ["google"], "integration_error": ["denied"], "provider": ["google"]}
+        assert _cleared_cookies(response) == {"integrations_oauth_state", "integrations_return_to"}
 
     @pytest.mark.asyncio
-    async def test_missing_state_cookie_rejected(self, mock_db):
-        with pytest.raises(UnauthorizedException, match="Invalid OAuth state."):
-            await google_integrations_callback(
-                code="abc", state="expected", db=mock_db, oauth_state=None, refresh_token_cookie="rt"
-            )
+    async def test_state_mismatch_redirects_with_state_error(self, mock_db):
+        response = await google_integrations_callback(
+            db=mock_db, code="abc", state="expected", oauth_state="different", return_to="onboarding"
+        )
+
+        _, query = _location(response)
+        assert query["integration_error"] == ["state"]
 
     @pytest.mark.asyncio
-    async def test_missing_refresh_cookie_rejected(self, mock_db):
-        with pytest.raises(UnauthorizedException, match="Not authenticated."):
-            await google_integrations_callback(
-                code="abc", state="s", db=mock_db, oauth_state="s", refresh_token_cookie=None
-            )
+    async def test_missing_state_cookie_redirects_with_state_error(self, mock_db):
+        response = await google_integrations_callback(db=mock_db, code="abc", state="expected", oauth_state=None)
+
+        path, query = _location(response)
+        assert path == "/settings"  # no return_to cookie -> Settings
+        assert query["integration_error"] == ["state"]
 
     @pytest.mark.asyncio
-    async def test_invalid_refresh_token_rejected(self, mock_db):
+    async def test_unknown_return_to_falls_back_to_settings(self, mock_db):
+        response = await google_integrations_callback(
+            db=mock_db, error="access_denied", return_to="https://evil.example.com"
+        )
+
+        assert response.headers["location"].startswith(f"{settings.FRONTEND_URL}/settings?")
+
+    @pytest.mark.asyncio
+    async def test_missing_refresh_cookie_redirects_to_login(self, mock_db):
+        response = await google_integrations_callback(
+            db=mock_db, code="abc", state="s", oauth_state="s", refresh_token_cookie=None
+        )
+
+        assert response.headers["location"] == f"{settings.FRONTEND_URL}/login"
+
+    @pytest.mark.asyncio
+    async def test_invalid_refresh_token_redirects_to_login(self, mock_db):
         with patch(f"{MODULE}.verify_token", new=AsyncMock(return_value=None)):
-            with pytest.raises(UnauthorizedException, match="Not authenticated."):
-                await google_integrations_callback(
-                    code="abc", state="s", db=mock_db, oauth_state="s", refresh_token_cookie="expired"
-                )
+            response = await google_integrations_callback(
+                db=mock_db, code="abc", state="s", oauth_state="s", refresh_token_cookie="expired"
+            )
+
+        assert response.headers["location"] == f"{settings.FRONTEND_URL}/login"
+
+    @pytest.mark.asyncio
+    async def test_provider_failure_redirects_with_failed_error(self, mock_db):
+        user_id = uuid7()
+        verify_patch, users_patch, user = _signed_in(user_id)
+        error_response = httpx.Response(status_code=400, request=httpx.Request("POST", "https://example.com"))
+
+        with (
+            verify_patch,
+            users_patch as mock_users_crud,
+            patch(
+                f"{MODULE}.exchange_code_for_tokens",
+                new=AsyncMock(
+                    side_effect=httpx.HTTPStatusError(
+                        "bad code", request=error_response.request, response=error_response
+                    )
+                ),
+            ),
+            patch(f"{MODULE}.crud_integration_connections") as mock_crud,
+        ):
+            mock_users_crud.get = AsyncMock(return_value=user)
+            mock_crud.create = AsyncMock()
+
+            response = await google_integrations_callback(
+                db=mock_db, code="abc", state="s", oauth_state="s", return_to="onboarding", refresh_token_cookie="rt"
+            )
+
+        _, query = _location(response)
+        assert query["integration_error"] == ["failed"]
+        mock_crud.create.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_creates_both_connections_when_none_exist(self, mock_db):
         user_id = uuid7()
-        payload = type("P", (), {"sub": str(user_id)})()
+        verify_patch, users_patch, user = _signed_in(user_id)
 
         with (
-            patch(f"{MODULE}.verify_token", new=AsyncMock(return_value=payload)),
+            verify_patch,
+            users_patch as mock_users_crud,
             patch(
                 f"{MODULE}.exchange_code_for_tokens",
                 new=AsyncMock(
@@ -76,14 +164,23 @@ class TestCallback:
             patch(f"{MODULE}.crud_integration_connections") as mock_crud,
             patch(f"{MODULE}.trigger_onboarding_run", new=AsyncMock()) as mock_trigger_onboarding,
         ):
+            mock_users_crud.get = AsyncMock(return_value=user)
             mock_crud.get = AsyncMock(return_value=None)
             mock_crud.create = AsyncMock()
 
             redirect = await google_integrations_callback(
-                code="abc", state="s", db=mock_db, oauth_state="s", refresh_token_cookie="valid-refresh"
+                db=mock_db,
+                code="abc",
+                state="s",
+                oauth_state="s",
+                return_to="onboarding",
+                refresh_token_cookie="valid-refresh",
             )
 
         assert redirect.status_code == 307
+        path, query = _location(redirect)
+        assert path == "/onboarding"
+        assert query == {"step": ["telegram"], "connected": ["google"]}
         assert mock_crud.create.call_count == 2
         mock_trigger_onboarding.assert_awaited_once_with(mock_db, user_id)
         created_types = {call.kwargs["object"].type for call in mock_crud.create.call_args_list}
@@ -95,13 +192,45 @@ class TestCallback:
             assert created.access_token != "g-access"  # encrypted, not plaintext
 
     @pytest.mark.asyncio
+    async def test_reconnect_after_onboarding_does_not_restart_it(self, mock_db):
+        """Reconnecting Google later (from Settings) must not pull a finished user back
+        into the onboarding wizard."""
+        user_id = uuid7()
+        verify_patch, users_patch, user = _signed_in(user_id, onboarding_status="completed")
+
+        with (
+            verify_patch,
+            users_patch as mock_users_crud,
+            patch(
+                f"{MODULE}.exchange_code_for_tokens",
+                new=AsyncMock(return_value={"access_token": "g-access", "expires_in": 3600}),
+            ),
+            patch(f"{MODULE}.gmail_get_profile", new=AsyncMock(return_value={"emailAddress": "person@example.com"})),
+            patch(f"{MODULE}.crud_integration_connections") as mock_crud,
+            patch(f"{MODULE}.trigger_onboarding_run", new=AsyncMock()) as mock_trigger_onboarding,
+        ):
+            mock_users_crud.get = AsyncMock(return_value=user)
+            mock_crud.get = AsyncMock(return_value=None)
+            mock_crud.create = AsyncMock()
+
+            redirect = await google_integrations_callback(
+                db=mock_db, code="abc", state="s", oauth_state="s", return_to="settings", refresh_token_cookie="rt"
+            )
+
+        mock_trigger_onboarding.assert_not_called()
+        path, query = _location(redirect)
+        assert path == "/settings"
+        assert query == {"connected": ["google"]}
+
+    @pytest.mark.asyncio
     async def test_upserts_existing_connection_and_clears_prior_revoke(self, mock_db):
         user_id = uuid7()
-        payload = type("P", (), {"sub": str(user_id)})()
+        verify_patch, users_patch, user = _signed_in(user_id)
         existing = {"id": uuid7()}
 
         with (
-            patch(f"{MODULE}.verify_token", new=AsyncMock(return_value=payload)),
+            verify_patch,
+            users_patch as mock_users_crud,
             patch(
                 f"{MODULE}.exchange_code_for_tokens",
                 new=AsyncMock(return_value={"access_token": "g-access", "expires_in": 3600}),
@@ -110,12 +239,13 @@ class TestCallback:
             patch(f"{MODULE}.crud_integration_connections") as mock_crud,
             patch(f"{MODULE}.trigger_onboarding_run", new=AsyncMock()),
         ):
+            mock_users_crud.get = AsyncMock(return_value=user)
             mock_crud.get = AsyncMock(return_value=existing)
             mock_crud.update = AsyncMock()
             mock_crud.create = AsyncMock()
 
             await google_integrations_callback(
-                code="abc", state="s", db=mock_db, oauth_state="s", refresh_token_cookie="valid-refresh"
+                db=mock_db, code="abc", state="s", oauth_state="s", refresh_token_cookie="valid-refresh"
             )
 
         mock_crud.create.assert_not_called()

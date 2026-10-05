@@ -8,7 +8,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from uuid6 import uuid7
 
-from src.app.api.v1.onboarding import OnboardingGoalsSubmitRequest, get_onboarding_status, submit_onboarding_goals
+from src.app.api.v1.onboarding import (
+    OnboardingGoalsSubmitRequest,
+    get_onboarding_status,
+    run_onboarding,
+    submit_onboarding_goals,
+)
 from src.app.core.exceptions.http_exceptions import BadRequestException
 from src.app.core.integrations.onboarding import trigger_onboarding_run
 from src.app.schemas.goal import SuggestedGoal
@@ -49,14 +54,67 @@ class TestGetOnboardingStatus:
         assert result is current_user_dict
 
 
+class TestRunOnboarding:
+    @pytest.mark.asyncio
+    async def test_triggers_a_run(self, mock_db, current_user_dict):
+        current_user_dict["onboarding_status"] = "not_started"
+
+        with patch(f"{ROUTE_MODULE}.trigger_onboarding_run", new=AsyncMock()) as mock_trigger:
+            result = await run_onboarding(current_user=current_user_dict, db=mock_db)
+
+        mock_trigger.assert_awaited_once_with(mock_db, current_user_dict["id"])
+        assert result["onboarding_status"] == "pending"
+
+    @pytest.mark.asyncio
+    async def test_rejects_when_already_completed(self, mock_db, current_user_dict):
+        current_user_dict["onboarding_status"] = "completed"
+
+        with patch(f"{ROUTE_MODULE}.trigger_onboarding_run", new=AsyncMock()) as mock_trigger:
+            with pytest.raises(BadRequestException, match="already finished"):
+                await run_onboarding(current_user=current_user_dict, db=mock_db)
+
+        mock_trigger.assert_not_called()
+
+
 class TestSubmitOnboardingGoals:
     @pytest.mark.asyncio
-    async def test_rejects_when_not_ready(self, mock_db, current_user_dict):
-        current_user_dict["onboarding_status"] = "pending"
+    @pytest.mark.parametrize("onboarding_status", ["pending", "not_started"])
+    async def test_rejects_checked_suggestions_when_not_ready(self, mock_db, current_user_dict, onboarding_status):
+        current_user_dict["onboarding_status"] = onboarding_status
+        payload = OnboardingGoalsSubmitRequest(checked_suggestions=[SuggestedGoal(title="Finish the Q3 report")])
+
+        with pytest.raises(BadRequestException, match="no suggested goals"):
+            await submit_onboarding_goals(payload=payload, current_user=current_user_dict, db=mock_db)
+
+    @pytest.mark.asyncio
+    async def test_rejects_when_already_completed(self, mock_db, current_user_dict):
+        current_user_dict["onboarding_status"] = "completed"
         payload = OnboardingGoalsSubmitRequest()
 
-        with pytest.raises(BadRequestException):
+        with pytest.raises(BadRequestException, match="already finished"):
             await submit_onboarding_goals(payload=payload, current_user=current_user_dict, db=mock_db)
+
+    @pytest.mark.asyncio
+    async def test_skip_while_pending_creates_typed_goals_and_completes(self, mock_db, current_user_dict):
+        """The wizard's "Skip for now" while the inbox read is still running: typed goals
+        only, and onboarding is marked completed."""
+        current_user_dict["onboarding_status"] = "pending"
+        payload = OnboardingGoalsSubmitRequest(additional_goals=[SuggestedGoal(title="Learn Spanish")])
+
+        with (
+            patch(f"{ROUTE_MODULE}.crud_goals") as mock_goals_crud,
+            patch(f"{ROUTE_MODULE}.crud_users") as mock_users_crud,
+            patch(f"{ROUTE_MODULE}.resolve_checked_suggestions", new=AsyncMock(return_value=[])),
+        ):
+            mock_goals_crud.create = AsyncMock(return_value={"id": uuid7()})
+            mock_users_crud.update = AsyncMock()
+
+            created = await submit_onboarding_goals(payload=payload, current_user=current_user_dict, db=mock_db)
+
+        assert len(created) == 1
+        assert mock_goals_crud.create.call_args.kwargs["object"].source == "manual"
+        assert mock_users_crud.update.call_args.kwargs["object"]["onboarding_status"] == "completed"
+        mock_db.commit.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_maps_source_per_list_and_marks_completed(self, mock_db, current_user_dict):

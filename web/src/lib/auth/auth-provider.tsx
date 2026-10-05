@@ -1,10 +1,10 @@
 "use client";
 
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { api } from "@/lib/api/client";
-import { unwrap } from "@/lib/api/errors";
+import { isNetworkError, unwrap } from "@/lib/api/errors";
 import { queryKeys, STALE_TIME } from "@/lib/api/query-config";
 import type { components } from "@/lib/api/schema";
 import { refreshAccessToken } from "./refresh";
@@ -15,8 +15,13 @@ export type OnboardingStatus = components["schemas"]["OnboardingStatusRead"]["on
 
 export type Session =
   | { status: "loading" }
+  /** Boot couldn't reach the server, so it's unknown whether the user is signed in (N-45). */
+  | { status: "offline" }
   | { status: "anonymous"; reason: "boot" | "logout" | "expired" }
   | { status: "authenticated"; user: User; onboardingStatus: OnboardingStatus };
+
+/** While boot is `offline`, it's retried when the browser comes back online and on this timer. */
+export const BOOT_RETRY_MS = 10_000;
 
 export type SignupValues = { firstName: string; lastName?: string; email: string; password: string };
 
@@ -48,26 +53,55 @@ async function loadSession(queryClient: QueryClient): Promise<Session> {
   return { status: "authenticated", user, onboardingStatus: onboarding.onboarding_status };
 }
 
+async function bootSession(queryClient: QueryClient): Promise<Session> {
+  const refreshed = await refreshAccessToken();
+  if (refreshed.kind === "signedOut") return { status: "anonymous", reason: "boot" };
+  if (refreshed.kind === "offline") {
+    // onlineManager assumes "online" at page load and only reacts to online/offline events, so an
+    // offline reload goes unnoticed. Tell it, so the offline banner shows and queries pause.
+    if (!navigator.onLine) onlineManager.setOnline(false);
+    return { status: "offline" };
+  }
+  try {
+    return await loadSession(queryClient);
+  } catch (error) {
+    return isNetworkError(error) ? { status: "offline" } : { status: "anonymous", reason: "boot" };
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [session, setSession] = useState<Session>({ status: "loading" });
+  const [bootAttempt, setBootAttempt] = useState(0);
 
   // PRD §6: the token is gone after a page load, so refresh silently before rendering any
   // authenticated route. StrictMode runs this twice in dev; refresh is single-flight and
   // fetchQuery dedupes, so the backend still sees one call of each.
   useEffect(() => {
     let active = true;
-    (async () => {
-      const token = await refreshAccessToken();
-      const next: Session = token
-        ? await loadSession(queryClient).catch(() => ({ status: "anonymous", reason: "boot" }) as const)
-        : { status: "anonymous", reason: "boot" };
+    bootSession(queryClient).then((next) => {
       if (active) setSession(next);
-    })();
+    });
     return () => {
       active = false;
     };
-  }, [queryClient]);
+  }, [queryClient, bootAttempt]);
+
+  // Offline at boot: try again once the browser is back online, and every BOOT_RETRY_MS in case
+  // the network was fine and the server was down (no "online" event comes then).
+  const offline = session.status === "offline";
+  useEffect(() => {
+    if (!offline) return;
+    const retry = () => setBootAttempt((n) => n + 1);
+    const unsubscribe = onlineManager.subscribe((online) => {
+      if (online) retry();
+    });
+    const timer = setInterval(retry, BOOT_RETRY_MS);
+    return () => {
+      unsubscribe();
+      clearInterval(timer);
+    };
+  }, [offline]);
 
   useEffect(() => {
     setSessionExpiredHandler(() => {

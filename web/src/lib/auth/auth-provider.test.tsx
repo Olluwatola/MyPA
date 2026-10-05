@@ -1,4 +1,5 @@
-import { screen, waitFor } from "@testing-library/react";
+import { onlineManager } from "@tanstack/react-query";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
@@ -43,6 +44,31 @@ describe("AuthProvider", () => {
 
     await waitFor(() => expect(status()).toHaveTextContent("anonymous boot"));
     expect(callCount("GET", "/api/v1/users/me")).toBe(0);
+  });
+
+  it("boots offline (not anonymous) when /refresh can't be reached, then signs in once back online", async () => {
+    server.use(http.post(`${API}/refresh`, () => HttpResponse.error()));
+
+    renderWithProviders(<Probe />);
+
+    await waitFor(() => expect(status()).toHaveTextContent("offline"));
+    expect(callCount("GET", "/api/v1/users/me")).toBe(0);
+
+    server.resetHandlers();
+    act(() => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true); // the browser's "online" event
+    });
+
+    await waitFor(() => expect(status()).toHaveTextContent("authenticated Ada completed"));
+  });
+
+  it("treats a 5xx from /refresh as unreachable, not signed out", async () => {
+    server.use(http.post(`${API}/refresh`, () => HttpResponse.json({ detail: "Bad gateway" }, { status: 502 })));
+
+    renderWithProviders(<Probe />);
+
+    await waitFor(() => expect(status()).toHaveTextContent("offline"));
   });
 
   it("makes one /refresh call even though StrictMode runs the boot effect twice", async () => {

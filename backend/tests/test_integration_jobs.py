@@ -429,18 +429,17 @@ class TestRunOnboardingIngestion:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.crud_integration_connections") as mock_conn_crud,
-            patch(f"{MODULE}.crud_users") as mock_users_crud,
+            patch(f"{MODULE}._write_onboarding_result_if_pending", new=AsyncMock()) as mock_write_result,
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()) as mock_pipeline,
         ):
             # email connection exists, calendar connection is missing.
             mock_conn_crud.get = AsyncMock(side_effect=[{"id": uuid7()}, None])
-            mock_users_crud.update = AsyncMock()
 
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(uuid7()))
 
         mock_pipeline.assert_not_called()
-        mock_users_crud.update.assert_called_once()
-        assert mock_users_crud.update.call_args.kwargs["object"] == {"onboarding_status": "not_started"}
+        mock_write_result.assert_called_once()
+        assert mock_write_result.call_args.args[2] == {"onboarding_status": "not_started"}
 
     @pytest.mark.asyncio
     async def test_a_failing_item_does_not_abort_the_batch(self, mock_db):
@@ -454,7 +453,7 @@ class TestRunOnboardingIngestion:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.crud_integration_connections") as mock_conn_crud,
-            patch(f"{MODULE}.crud_users") as mock_users_crud,
+            patch(f"{MODULE}._write_onboarding_result_if_pending", new=AsyncMock()) as mock_write_result,
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="access-token")),
             patch(f"{MODULE}.gmail_list_messages", new=AsyncMock(return_value=[{"id": "m1"}, {"id": "m2"}])),
             patch(f"{MODULE}.gmail_get_message", new=AsyncMock(side_effect=lambda token, mid: {"id": mid})),
@@ -477,14 +476,13 @@ class TestRunOnboardingIngestion:
             ),
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
-            mock_users_crud.update = AsyncMock()
 
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(uuid7()))
 
         assert mock_pipeline.call_count == 2
         mock_synthesis.assert_called_once_with([("email", "s1")])
-        mock_users_crud.update.assert_called_once()
-        update_object = mock_users_crud.update.call_args.kwargs["object"]
+        mock_write_result.assert_called_once()
+        update_object = mock_write_result.call_args.args[2]
         assert update_object["onboarding_status"] == "ready"
         assert update_object["onboarding_suggested_goals"] == [
             {"title": "Cross-item goal", "description": None, "horizon": None}
@@ -506,7 +504,7 @@ class TestRunOnboardingIngestion:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.crud_integration_connections") as mock_conn_crud,
-            patch(f"{MODULE}.crud_users") as mock_users_crud,
+            patch(f"{MODULE}._write_onboarding_result_if_pending", new=AsyncMock()),
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="access-token")),
             patch(f"{MODULE}.gmail_list_messages", new=AsyncMock(return_value=[{"id": "m1"}, {"id": "m2"}])),
             patch(f"{MODULE}.gmail_get_message", new=AsyncMock(side_effect=lambda token, mid: {"id": mid})),
@@ -525,7 +523,6 @@ class TestRunOnboardingIngestion:
             ) as mock_synthesis,
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
-            mock_users_crud.update = AsyncMock()
             mock_memory_records_crud.get = AsyncMock(return_value={"summary": "recovered s1"})
 
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(uuid7()))
@@ -557,7 +554,7 @@ class TestRunOnboardingIngestion:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.crud_integration_connections") as mock_conn_crud,
-            patch(f"{MODULE}.crud_users") as mock_users_crud,
+            patch(f"{MODULE}._write_onboarding_result_if_pending", new=AsyncMock()),
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="access-token")),
             patch(f"{MODULE}.gmail_list_messages", new=AsyncMock(return_value=[{"id": "m1"}, {"id": "m2"}])),
             patch(f"{MODULE}.gmail_get_message", new=AsyncMock(side_effect=lambda token, mid: {"id": mid})),
@@ -583,7 +580,6 @@ class TestRunOnboardingIngestion:
             ) as mock_synthesis,
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
-            mock_users_crud.update = AsyncMock()
             mock_memory_records_crud.get = AsyncMock(side_effect=lambda db, id: recovered_summaries_by_id[id])
 
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(uuid7()))
@@ -607,7 +603,7 @@ class TestRunOnboardingIngestion:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.crud_integration_connections") as mock_conn_crud,
-            patch(f"{MODULE}.crud_users") as mock_users_crud,
+            patch(f"{MODULE}._write_onboarding_result_if_pending", new=AsyncMock()) as mock_write_result,
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="access-token")),
             patch(f"{MODULE}.gmail_list_messages", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=[])),
@@ -615,14 +611,13 @@ class TestRunOnboardingIngestion:
             patch(f"{MODULE}.call_goal_synthesis_llm", new=AsyncMock()) as mock_synthesis,
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
-            mock_users_crud.update = AsyncMock()
 
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(uuid7()))
 
         mock_pipeline.assert_not_called()
         mock_synthesis.assert_not_called()
-        mock_users_crud.update.assert_called_once()
-        assert mock_users_crud.update.call_args.kwargs["object"] == {
+        mock_write_result.assert_called_once()
+        assert mock_write_result.call_args.args[2] == {
             "onboarding_status": "ready",
             "onboarding_suggested_goals": [],
         }
@@ -634,11 +629,10 @@ class TestRunOnboardingIngestion:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.crud_integration_connections") as mock_conn_crud,
-            patch(f"{MODULE}.crud_users") as mock_users_crud,
+            patch(f"{MODULE}._write_onboarding_result_if_pending", new=AsyncMock()) as mock_write_result,
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(side_effect=RuntimeError("token refresh failed"))),
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
-            mock_users_crud.update = AsyncMock()
 
             with pytest.raises(Retry) as exc_info:
                 await jobs.run_onboarding_ingestion(ctx={"job_try": 1}, user_id=str(uuid7()))
@@ -646,7 +640,7 @@ class TestRunOnboardingIngestion:
         assert exc_info.value.defer_score == 60_000
         # Not yet exhausted (job_try=1 < ONBOARDING_MAX_TRIES=3) — the user must not see
         # onboarding_status reset to not_started on the very first transient failure.
-        mock_users_crud.update.assert_not_called()
+        mock_write_result.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_outright_failure_resets_to_not_started(self, mock_db):
@@ -655,17 +649,40 @@ class TestRunOnboardingIngestion:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.crud_integration_connections") as mock_conn_crud,
-            patch(f"{MODULE}.crud_users") as mock_users_crud,
+            patch(f"{MODULE}._write_onboarding_result_if_pending", new=AsyncMock()) as mock_write_result,
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(side_effect=RuntimeError("token refresh failed"))),
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
-            mock_users_crud.update = AsyncMock()
 
             # The exhausted attempt — retries are used up, the outer reset must fire.
             await jobs.run_onboarding_ingestion(ctx={"job_try": jobs.ONBOARDING_MAX_TRIES}, user_id=str(uuid7()))
 
-        mock_users_crud.update.assert_called_once()
-        assert mock_users_crud.update.call_args.kwargs["object"] == {"onboarding_status": "not_started"}
+        mock_write_result.assert_called_once()
+        assert mock_write_result.call_args.args[2] == {"onboarding_status": "not_started"}
+
+
+class TestWriteOnboardingResultIfPending:
+    @pytest.mark.asyncio
+    async def test_update_only_matches_a_user_still_pending(self, mock_db):
+        """A run that finishes after the user skipped the goals step (`completed`) must not
+        flip them back: the UPDATE is filtered on `onboarding_status = 'pending'`, so it
+        matches no row for a completed user."""
+        from sqlalchemy.dialects import postgresql
+
+        user_id = uuid7()
+        mock_db.execute = AsyncMock()
+        mock_db.commit = AsyncMock()
+
+        await jobs._write_onboarding_result_if_pending(mock_db, user_id, {"onboarding_status": "ready"})
+
+        statement = mock_db.execute.call_args.args[0]
+        compiled = statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True})
+        sql = str(compiled)
+        assert sql.startswith("UPDATE users SET")
+        assert "onboarding_status='ready'" in sql
+        assert "users.onboarding_status = 'pending'" in sql
+        assert f"users.id = '{user_id}'" in sql
+        mock_db.commit.assert_awaited_once()
 
 
 class TestRenewWatchesBeforeExpiry:
@@ -743,7 +760,7 @@ class TestOnboardingSuggestionDedup:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.crud_integration_connections") as mock_conn_crud,
-            patch(f"{MODULE}.crud_users") as mock_users_crud,
+            patch(f"{MODULE}._write_onboarding_result_if_pending", new=AsyncMock()) as mock_write_result,
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="access-token")),
             patch(f"{MODULE}.gmail_list_messages", new=AsyncMock(return_value=[{"id": "m1"}])),
             patch(f"{MODULE}.gmail_get_message", new=AsyncMock(return_value={"id": "m1"})),
@@ -761,12 +778,11 @@ class TestOnboardingSuggestionDedup:
             patch(f"{MODULE}.drop_existing_goal_suggestions", new=AsyncMock(return_value=[fresh])) as mock_filter,
         ):
             mock_conn_crud.get = AsyncMock(return_value={"id": uuid7()})
-            mock_users_crud.update = AsyncMock()
 
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(user_id))
 
         assert mock_filter.call_args.args[1:] == (user_id, [existing_dup, fresh])
-        update_object = mock_users_crud.update.call_args.kwargs["object"]
+        update_object = mock_write_result.call_args.args[2]
         assert update_object["onboarding_suggested_goals"] == [
             {"title": "Hire a designer", "description": None, "horizon": None}
         ]

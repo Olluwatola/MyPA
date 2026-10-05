@@ -26,22 +26,31 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import APIRouter, Cookie, Depends, Query
+from fastapi import APIRouter, Cookie, Depends, Query, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.config import settings
 from ...core.crypto import decrypt_token, encrypt_token
 from ...core.db.database import async_get_db
-from ...core.exceptions.http_exceptions import NotFoundException, UnauthorizedException
+from ...core.exceptions.http_exceptions import NotFoundException
 from ...core.integrations.gmail import gmail_get_profile, gmail_stop_watch
 from ...core.integrations.google_calendar import calendar_stop_watch
 from ...core.integrations.onboarding import trigger_onboarding_run
+from ...core.integrations.return_path import (
+    RETURN_TO_COOKIE,
+    ReturnTo,
+    callback_redirect,
+    login_redirect,
+    set_flow_cookies,
+)
 from ...core.logger import logging
 from ...core.oauth.google import build_google_authorize_url, exchange_code_for_tokens, revoke_google_token
 from ...core.security import TokenType, verify_token
 from ...crud.crud_integration_connections import crud_integration_connections
+from ...crud.crud_users import crud_users
 from ...schemas.integration_connection import (
+    AuthorizeUrlRead,
     IntegrationConnectionCreateInternal,
     IntegrationConnectionRead,
     IntegrationType,
@@ -52,53 +61,72 @@ router = APIRouter(prefix="/integrations/google", tags=["integrations"])
 logger = logging.getLogger(__name__)
 
 STATE_COOKIE = "integrations_oauth_state"
+# The flow cookies are scoped to this router so the callback can delete exactly what
+# /connect set (see core/integrations/return_path.py).
+COOKIE_PATH = "/api/v1/integrations/google"
 INTEGRATION_TYPES: tuple[IntegrationType, ...] = ("email", "calendar")
 
 
-@router.get("/connect")
-async def connect_google_integrations(current_user: Annotated[dict, Depends(get_current_user)]) -> RedirectResponse:
+@router.get("/connect", response_model=AuthorizeUrlRead, status_code=200)
+async def connect_google_integrations(
+    response: Response,
+    current_user: Annotated[dict, Depends(get_current_user)],
+    return_to: Annotated[ReturnTo, Query()] = "settings",
+) -> dict[str, str]:
     state = str(uuid_pkg.uuid4())
-    redirect = RedirectResponse(
-        url=build_google_authorize_url(
-            state,
-            scope=settings.GOOGLE_GMAIL_CALENDAR_SCOPES,
-            access_type="offline",  # background jobs need a refresh_token, not just a session-lived grant
-            prompt="consent",  # guarantees Google re-issues a refresh_token even on a repeat connect
-            redirect_uri=settings.GOOGLE_INTEGRATIONS_REDIRECT_URI,
-        )
+    authorize_url = build_google_authorize_url(
+        state,
+        scope=settings.GOOGLE_GMAIL_CALENDAR_SCOPES,
+        access_type="offline",  # background jobs need a refresh_token, not just a session-lived grant
+        prompt="consent",  # guarantees Google re-issues a refresh_token even on a repeat connect
+        redirect_uri=settings.GOOGLE_INTEGRATIONS_REDIRECT_URI,
     )
-    redirect.set_cookie(key=STATE_COOKIE, value=state, httponly=True, secure=True, samesite="lax", max_age=600)
-    return redirect
+    set_flow_cookies(response, state_cookie=STATE_COOKIE, state=state, return_to=return_to, path=COOKIE_PATH)
+    return {"authorize_url": authorize_url}
 
 
 @router.get("/callback")
 async def google_integrations_callback(
-    code: Annotated[str, Query()],
-    state: Annotated[str, Query()],
     db: Annotated[AsyncSession, Depends(async_get_db)],
+    code: Annotated[str | None, Query()] = None,
+    state: Annotated[str | None, Query()] = None,
+    error: Annotated[str | None, Query()] = None,
     oauth_state: Annotated[str | None, Cookie(alias=STATE_COOKIE)] = None,
+    return_to: Annotated[str | None, Cookie(alias=RETURN_TO_COOKIE)] = None,
     refresh_token_cookie: Annotated[str | None, Cookie(alias="refresh_token")] = None,
 ) -> RedirectResponse:
-    if not oauth_state or oauth_state != state:
-        raise UnauthorizedException("Invalid OAuth state.")
+    """Every outcome redirects back to the frontend (see core/integrations/return_path.py).
+    `error` is what Google sends instead of `code` when the user presses Cancel on the
+    consent screen."""
 
-    if not refresh_token_cookie:
-        raise UnauthorizedException("Not authenticated.")
-    payload = await verify_token(refresh_token_cookie, TokenType.REFRESH, db)
-    if not payload:
-        raise UnauthorizedException("Not authenticated.")
-    user_id = uuid_pkg.UUID(payload.sub)
+    def back_to_app(step: str, **params: str) -> RedirectResponse:
+        return callback_redirect(return_to, state_cookie=STATE_COOKIE, path=COOKIE_PATH, step=step, params=params)
 
-    google_tokens = await exchange_code_for_tokens(code, redirect_uri=settings.GOOGLE_INTEGRATIONS_REDIRECT_URI)
-    google_access_token: str = google_tokens["access_token"]
+    if error:
+        return back_to_app("google", integration_error="denied", provider="google")
+    if not code or not oauth_state or oauth_state != state:
+        return back_to_app("google", integration_error="state", provider="google")
+
+    payload = await verify_token(refresh_token_cookie, TokenType.REFRESH, db) if refresh_token_cookie else None
+    user = await crud_users.get(db=db, id=uuid_pkg.UUID(payload.sub)) if payload else None
+    if not user:
+        return login_redirect(state_cookie=STATE_COOKIE, path=COOKIE_PATH)
+    user_id: uuid_pkg.UUID = user["id"]
+
+    try:
+        google_tokens = await exchange_code_for_tokens(code, redirect_uri=settings.GOOGLE_INTEGRATIONS_REDIRECT_URI)
+        google_access_token: str = google_tokens["access_token"]
+        # One call to get the connected mailbox address — used as `external_account_identifier`
+        # for both rows (Calendar's primary calendar id is the same address).
+        profile = await gmail_get_profile(google_access_token)
+    except httpx.HTTPError:
+        logger.exception(f"Google integrations callback: token exchange or profile fetch failed for user {user_id}")
+        return back_to_app("google", integration_error="failed", provider="google")
+
     google_refresh_token: str | None = google_tokens.get("refresh_token")
     expires_in = google_tokens.get("expires_in")
     token_expires_at = datetime.now(UTC) + timedelta(seconds=expires_in) if expires_in else None
     scopes = google_tokens.get("scope")
-
-    # One call to get the connected mailbox address — used as `external_account_identifier`
-    # for both rows (Calendar's primary calendar id is the same address).
-    profile = await gmail_get_profile(google_access_token)
     mailbox_address: str = profile["emailAddress"]
 
     encrypted_access_token = encrypt_token(google_access_token)
@@ -123,12 +151,12 @@ async def google_integrations_callback(
 
     # Both connection rows are upserted above — "both connected" is trivially true the
     # moment this callback succeeds (one combined scope grant). Enqueue the onboarding
-    # ingestion pass directly, unconditionally.
-    await trigger_onboarding_run(db, user_id)
+    # ingestion pass directly — unless onboarding is already finished: reconnecting Google
+    # later (from Settings) must not pull the user back into the wizard.
+    if user["onboarding_status"] != "completed":
+        await trigger_onboarding_run(db, user_id)
 
-    redirect = RedirectResponse(url=settings.FRONTEND_INTEGRATIONS_CALLBACK_URL)
-    redirect.delete_cookie(key=STATE_COOKIE)
-    return redirect
+    return back_to_app("telegram", connected="google")
 
 
 async def _upsert_connection(
