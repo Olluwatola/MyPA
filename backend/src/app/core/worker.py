@@ -11,6 +11,14 @@ from arq import func
 from arq.connections import RedisSettings
 from arq.cron import cron
 
+from .briefing.jobs import (
+    BRIEFING_FOLLOW_UP_MAX_TRIES,
+    BRIEFING_JOB_TIMEOUT_SECONDS,
+    BRIEFING_MAX_TRIES,
+    enqueue_due_briefings,
+    run_morning_briefing,
+    send_briefing_follow_up,
+)
 from .config import settings
 from .goals.jobs import GOAL_HORIZON_GUESS_MAX_TRIES, guess_goal_horizon
 from .integrations.jobs import (
@@ -64,14 +72,19 @@ class WorkerSettings:
         func(sync_status_to_notion, max_tries=5),
         func(guess_task_fields, max_tries=TASK_FIELD_GUESS_MAX_TRIES),
         func(guess_goal_horizon, max_tries=GOAL_HORIZON_GUESS_MAX_TRIES),
+        # Raised timeout: the just-in-time Notion re-check before a briefing has no limit of
+        # its own (decided 2026-10-07), so the whole job gets the same 30 min as onboarding.
+        func(run_morning_briefing, max_tries=BRIEFING_MAX_TRIES, timeout=BRIEFING_JOB_TIMEOUT_SECONDS),
+        func(send_briefing_follow_up, max_tries=BRIEFING_FOLLOW_UP_MAX_TRIES),
     ]
     cron_jobs = [
         cron(pull_gmail_pubsub_notifications, second={0, 15, 30, 45}),  # every 15s
         cron(renew_watches_before_expiry, minute=0),  # hourly
         cron(cleanup_expired_conversation_messages, hour=3, minute=0),  # daily, arbitrary time
-        # Deliberate, temporary substitute for the PRD's real JIT-before-briefing/
-        # Scouring trigger — see core/notion/jobs.py::reconcile_notion_pages.
+        # Daily safety net for users with the briefing OFF — briefing users get the PRD's
+        # just-in-time re-check before each briefing instead (core/notion/jobs.py).
         cron(reconcile_notion_pages, hour=5, minute=0),  # daily, arbitrary time
+        cron(enqueue_due_briefings, minute=set(range(0, 60, 5))),  # every 5 min
     ]
     on_startup = on_startup
     redis_settings = RedisSettings(host=settings.REDIS_QUEUE_HOST, port=settings.REDIS_QUEUE_PORT)

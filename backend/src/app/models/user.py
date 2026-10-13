@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, time
 
-from sqlalchemy import Boolean, DateTime, String
+from sqlalchemy import Boolean, DateTime, String, Time, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -30,7 +30,9 @@ class User(Base, UUIDMixin, TimestampMixin):
     oauth_provider: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
     oauth_sub: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)
 
-    # Needed later for the 7am-local morning briefing.
+    # IANA name; validated on write (schemas/user.py::IanaTimezone). Drives the briefing
+    # schedule. Older rows were never validated, so readers fall back to UTC for a bad value
+    # (core/briefing/schedule.py::user_zone).
     timezone: Mapped[str] = mapped_column(String(50), server_default="UTC", default="UTC")
 
     # Standard get_current_superuser dependency needs this even with no admin feature yet.
@@ -46,3 +48,13 @@ class User(Base, UUIDMixin, TimestampMixin):
     onboarding_completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )
+
+    # Morning briefing settings (Feature 1.10) — on `users`, the erd.md precedent.
+    # `briefing_time` is a LOCAL wall-clock time in `timezone`. `last_briefing_sent_at` is the
+    # one-per-local-day guard (checked under a row lock in core/briefing/jobs.py).
+    # `briefing_telegram_enabled` is read in one place only (core/briefing/jobs.py) so 1.13 can
+    # fold it into the per-type notification switches.
+    briefing_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    briefing_time: Mapped[time] = mapped_column(Time, server_default=text("'07:00'"), default=time(7, 0))
+    briefing_telegram_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    last_briefing_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)

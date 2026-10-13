@@ -22,3 +22,20 @@ class ConversationMessageCreate(ConversationMessageBase):
 
 class ConversationMessageRead(TimestampSchema, ConversationMessageBase, UUIDSchema):
     pass
+
+
+class BriefingPickDraft(BaseModel):
+    """Set by the chat reply step when the user's message answers today's briefing:
+    `option` = it picks one of the directions (`option_id` = that direction's id),
+    `own_plan` = it states the user's own plan instead."""
+
+    kind: Literal["option", "own_plan"]
+    option_id: str | None = None
+
+
+class ConversationReplyDraft(BaseModel):
+    """The chat reply's structured output — used only while today's briefing is still
+    unanswered (core/llm/conversation.py); otherwise the reply is plain text."""
+
+    reply: str
+    briefing_pick: BriefingPickDraft | None = None

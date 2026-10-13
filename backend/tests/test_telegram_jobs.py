@@ -12,7 +12,9 @@ import pytest
 from arq import Retry
 from uuid6 import uuid7
 
+from src.app.core.llm.conversation import ConversationReply
 from src.app.core.telegram import jobs
+from src.app.schemas.conversation_message import BriefingPickDraft
 
 MODULE = "src.app.core.telegram.jobs"
 
@@ -51,7 +53,9 @@ class TestProcessTelegramMessage:
             patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()) as mock_extract,
-            patch(f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value="a reply")) as mock_reply,
+            patch(
+                f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="a reply"))
+            ) as mock_reply,
         ):
             mock_crud.create = AsyncMock()
             ctx = {"redis": AsyncMock()}
@@ -92,7 +96,9 @@ class TestProcessTelegramMessage:
             patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(side_effect=Exception("boom"))),
-            patch(f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value="a reply")) as mock_reply,
+            patch(
+                f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="a reply"))
+            ) as mock_reply,
         ):
             mock_crud.create = AsyncMock()
             ctx = {"redis": AsyncMock()}
@@ -212,3 +218,122 @@ class TestSendTelegramMessage:
 
         mock_send.assert_called_once_with(42, "hi", None)
         mock_crud.update.assert_not_called()
+
+
+def _briefing_row(**overrides) -> dict:
+    return {
+        "id": uuid7(),
+        "options": [{"id": "1", "label": "Deadline first"}, {"id": "2", "label": "Momentum first"}],
+        "resolved_option_id": None,
+    } | overrides
+
+
+class TestBriefingCallback:
+    """Required proof (g), tap half (Telegram button)."""
+
+    async def _tap(self, outcome, briefing, after=None, data=None):
+        user_id = uuid7()
+        with (
+            patch(f"{MODULE}.telegram_answer_callback_query", new=AsyncMock()) as mock_answer,
+            patch(f"{MODULE}.local_session", new=fake_local_session(AsyncMock())),
+            patch(f"{MODULE}.crud_feed_messages") as mock_feed,
+            patch(f"{MODULE}.crud_users") as mock_users,
+            patch(f"{MODULE}.record_briefing_pick", new=AsyncMock(return_value=outcome)) as mock_pick,
+        ):
+            mock_feed.get = AsyncMock(side_effect=[briefing, after or briefing])
+            mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
+            redis = AsyncMock()
+            message_id = briefing["id"] if briefing else uuid7()
+            await jobs.process_telegram_callback(
+                {"redis": redis}, str(user_id), 42, "cq-1", data or f"brf:{message_id}:2"
+            )
+        return mock_answer, mock_pick, mock_feed, redis
+
+    @pytest.mark.asyncio
+    async def test_tap_records_the_pick_with_a_follow_up_and_a_toast(self):
+        briefing = _briefing_row()
+        mock_answer, mock_pick, mock_feed, redis = await self._tap("accepted", briefing)
+        kwargs = mock_pick.call_args.kwargs
+        assert kwargs["option_id"] == "2" and kwargs["channel"] == "telegram"
+        assert kwargs["follow_up_queue"] is redis
+        assert mock_feed.get.call_args_list[0].kwargs["type"] == "briefing"  # only a briefing row can be tapped
+        mock_answer.assert_called_once_with("cq-1", "Picked: Momentum first")
+
+    @pytest.mark.asyncio
+    async def test_second_tap_says_what_was_already_picked(self):
+        briefing = _briefing_row()
+        mock_answer, _, _, _ = await self._tap(
+            "already_answered", briefing, after=briefing | {"resolved_option_id": "1"}
+        )
+        mock_answer.assert_called_once_with("cq-1", "You already picked: Deadline first")
+
+    @pytest.mark.asyncio
+    async def test_old_briefing_toast(self):
+        mock_answer, _, _, _ = await self._tap("not_today", _briefing_row())
+        mock_answer.assert_called_once_with("cq-1", jobs.PICK_TOASTS["not_today"])
+
+    @pytest.mark.asyncio
+    async def test_missing_or_foreign_briefing_is_not_picked(self):
+        mock_answer, mock_pick, _, _ = await self._tap("accepted", None)
+        mock_pick.assert_not_called()
+        mock_answer.assert_called_once_with("cq-1", jobs.BRIEFING_GONE_TOAST)
+
+    @pytest.mark.asyncio
+    async def test_malformed_data_is_just_answered(self):
+        mock_answer, mock_pick, mock_feed, _ = await self._tap("accepted", _briefing_row(), data="brf:nope")
+        mock_pick.assert_not_called()
+        mock_feed.get.assert_not_called()
+        mock_answer.assert_called_once_with("cq-1")
+
+
+class TestTypedBriefingPick:
+    """Required proof (g), typed half on Telegram."""
+
+    async def _message(self, reply, apply_side_effect=None):
+        user_id = uuid7()
+        with (
+            patch(f"{MODULE}.local_session", new=fake_local_session(AsyncMock())),
+            patch(f"{MODULE}.cache", new=_mock_cache_lock_available()),
+            patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value=None)),
+            patch(f"{MODULE}.crud_conversation_messages") as mock_conv,
+            patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()),
+            patch(f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=reply)),
+            patch(f"{MODULE}.crud_users") as mock_users,
+            patch(f"{MODULE}.apply_typed_pick", new=AsyncMock(side_effect=apply_side_effect)) as mock_apply,
+        ):
+            mock_conv.create = AsyncMock()
+            mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
+            ctx = {"redis": AsyncMock()}
+            await jobs.process_telegram_message(ctx, str(user_id), 42, "deadline one please")
+        return mock_apply, mock_conv, ctx
+
+    @pytest.mark.asyncio
+    async def test_pick_in_the_reply_is_saved_and_the_reply_sent(self):
+        briefing = _briefing_row()
+        pick = BriefingPickDraft(kind="option", option_id="1")
+        reply = ConversationReply(text="Good call — start the intro.", briefing=briefing, briefing_pick=pick)
+        mock_apply, mock_conv, ctx = await self._message(reply)
+
+        args, kwargs = mock_apply.call_args
+        assert args[2] is briefing and args[3] is pick
+        assert kwargs == {
+            "user_text": "deadline one please",
+            "reply_text": "Good call — start the intro.",
+            "channel": "telegram",
+        }
+        assert mock_conv.create.call_count == 2
+        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "Good call — start the intro.")
+
+    @pytest.mark.asyncio
+    async def test_failed_pick_save_still_replies(self):
+        reply = ConversationReply(
+            text="Ok!", briefing=_briefing_row(), briefing_pick=BriefingPickDraft(kind="own_plan")
+        )
+        _, mock_conv, ctx = await self._message(reply, apply_side_effect=RuntimeError("db"))
+        assert mock_conv.create.call_count == 2
+        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "Ok!")
+
+    @pytest.mark.asyncio
+    async def test_no_pick_means_no_save(self):
+        mock_apply, _, _ = await self._message(ConversationReply(text="hi", briefing=_briefing_row()))
+        mock_apply.assert_not_called()

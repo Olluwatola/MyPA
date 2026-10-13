@@ -1,5 +1,6 @@
 from .conversation_message import ConversationMessage
 from .embedding import Embedding
+from .feed_message import FeedMessage
 from .goal import Goal
 from .ingestion_sync import IngestionSync
 from .integration_connection import IntegrationConnection
@@ -16,6 +17,7 @@ from .user import User
 __all__ = [
     "ConversationMessage",
     "Embedding",
+    "FeedMessage",
     "Goal",
     "IngestionSync",
     "IntegrationConnection",

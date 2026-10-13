@@ -37,6 +37,8 @@ class TestLoadOpenGoals:
         assert "goals.user_id = :user_id_1" in sql and params["user_id_1"] == user_id
         assert "ORDER BY goals.created_at DESC" in sql
         assert params["param_1"] == context.settings.GOAL_CONTEXT_MAX_OPEN_GOALS
+        # The briefing's goal activity (Feature 1.10) needs the goal's own timestamps too.
+        assert "goals.created_at, goals.updated_at" in sql.split(" FROM ")[0]
 
     @pytest.mark.asyncio
     async def test_warns_when_cap_is_hit(self, mock_db):

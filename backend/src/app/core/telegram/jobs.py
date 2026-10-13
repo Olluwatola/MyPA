@@ -10,10 +10,15 @@ import httpx
 from arq import Retry
 
 from ...crud.crud_conversation_messages import crud_conversation_messages
+from ...crud.crud_feed_messages import crud_feed_messages
 from ...crud.crud_goals import crud_goals
 from ...crud.crud_notion_block_sync import crud_notion_block_sync
 from ...crud.crud_telegram_link import crud_telegram_link
+from ...crud.crud_users import crud_users
 from ...schemas.conversation_message import ConversationMessageCreate
+from ...schemas.feed_message import FeedMessageRead
+from ..briefing.context import option_label
+from ..briefing.picks import CALLBACK_PREFIX, apply_typed_pick, parse_briefing_callback, record_briefing_pick
 from ..config import settings
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
@@ -85,7 +90,27 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                 logger.exception(f"Telegram message extraction failed for user {user_id}; continuing.")
                 # A broken extraction call must never prevent the user from getting an actual reply.
 
-            reply_text = await generate_conversation_reply(db, user_uuid)
+            reply = await generate_conversation_reply(db, user_uuid)
+            reply_text = reply.text
+            if reply.briefing_pick is not None and reply.briefing is not None:
+                # A typed answer to today's briefing (decided 2026-10-07). The reply itself is
+                # the follow-up; a failed save must never stop the reply going out.
+                try:
+                    user = await crud_users.get(db=db, id=user_uuid)
+                    if user:
+                        await apply_typed_pick(
+                            db,
+                            user,
+                            reply.briefing,
+                            reply.briefing_pick,
+                            user_text=text,
+                            reply_text=reply_text,
+                            channel="telegram",
+                        )
+                except Exception:
+                    logger.exception(f"Saving a typed briefing pick failed for user {user_id}; replying anyway.")
+                    await db.rollback()
+
             await crud_conversation_messages.create(
                 db=db,
                 object=ConversationMessageCreate(
@@ -150,14 +175,59 @@ async def _resolve_pending_clarification(
     await redis.enqueue_job("send_telegram_message", chat_id, CLARIFICATION_CONFIRMATION_MESSAGE)
 
 
+BRIEFING_GONE_TOAST = "That briefing is no longer available."
+PICK_TOASTS = {
+    "not_today": "That briefing is from an earlier day.",
+    "invalid_option": "That option isn't on this briefing.",
+}
+
+
+async def _handle_briefing_callback(user_id: str, callback_query_id: str, data: str, redis: Any) -> None:
+    """A tap on a morning-briefing direction button (`brf:<feed message id>:<option id>`). The
+    answer carries a toast, so it's sent once we know the outcome."""
+    parsed = parse_briefing_callback(data)
+    if parsed is None:
+        await telegram_answer_callback_query(callback_query_id)
+        return
+    message_id, option_id = parsed
+    user_uuid = uuid_pkg.UUID(user_id)
+
+    async with local_session() as db:
+        briefing = await crud_feed_messages.get(
+            db=db, id=message_id, user_id=user_uuid, type="briefing", schema_to_select=FeedMessageRead
+        )
+        user = await crud_users.get(db=db, id=user_uuid)
+        if not briefing or not user:
+            await telegram_answer_callback_query(callback_query_id, BRIEFING_GONE_TOAST)
+            return
+
+        outcome = await record_briefing_pick(
+            db, user, briefing, option_id=option_id, text=None, channel="telegram", follow_up_queue=redis
+        )
+        if outcome == "accepted":
+            toast = f"Picked: {option_label(briefing, option_id)}"
+        elif outcome == "already_answered":
+            current = await crud_feed_messages.get(db=db, id=message_id, schema_to_select=FeedMessageRead)
+            earlier = option_label(current, current["resolved_option_id"]) if current else None
+            toast = f"You already picked: {earlier or 'your own plan'}"
+        else:
+            toast = PICK_TOASTS[outcome]
+    await telegram_answer_callback_query(callback_query_id, toast)
+
+
 async def process_telegram_callback(
     ctx: dict[str, Any], user_id: str, chat_id: int, callback_query_id: str, data: str
 ) -> None:
-    """Handles an inline-keyboard quick-pick tap on a Notion clarification question (see
-    `core/notion/clarification.py::escalate_insufficient_context`). Always answers the
-    callback first (clears the tap spinner) regardless of what `data` turns out to mean.
-    Unknown `data` prefixes are a no-op — future-proofs additional callback types
-    without erroring."""
+    """Handles an inline-keyboard tap: a morning-briefing direction (Feature 1.10) or a quick
+    pick on a Notion clarification question (see
+    `core/notion/clarification.py::escalate_insufficient_context`). Every callback is answered
+    (clears the tap spinner) — briefing taps with a toast once the outcome is known, everything
+    else straight away. Unknown `data` prefixes are a no-op — future-proofs additional
+    callback types without erroring."""
+    if data.startswith(CALLBACK_PREFIX):
+        await _handle_briefing_callback(user_id, callback_query_id, data, ctx["redis"])
+        return
+
     await telegram_answer_callback_query(callback_query_id)
 
     if not data.startswith("notion_goal:"):

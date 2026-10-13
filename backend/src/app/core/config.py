@@ -228,6 +228,22 @@ class GoalSettings(BaseSettings):
     TASK_GOAL_LINK_CONFIDENCE_THRESHOLD: float = 0.7
 
 
+class BriefingSettings(BaseSettings):
+    # Morning briefing (Feature 1.10). "What changed" window: since the last briefing, at most
+    # BRIEFING_MAX_LOOKBACK_DAYS back; the first briefing looks back BRIEFING_FIRST_LOOKBACK_HOURS.
+    BRIEFING_FIRST_LOOKBACK_HOURS: int = 24
+    BRIEFING_MAX_LOOKBACK_DAYS: int = 7
+    # Caps on what goes into the one `high` briefing call (decided 2026-10-07: "bound every
+    # list"). Open goals reuse GOAL_CONTEXT_MAX_OPEN_GOALS.
+    BRIEFING_MAX_CHANGE_RECORDS: int = 20
+    BRIEFING_SUMMARY_MAX_CHARS: int = 300
+    BRIEFING_MAX_CHANGED_ITEMS: int = 20
+    BRIEFING_MAX_CALENDAR_EVENTS: int = 30
+    BRIEFING_MAX_OPEN_TASKS: int = 40
+    # "Goal activity" = tasks done per open goal in this window (decided 2026-10-07).
+    BRIEFING_GOAL_ACTIVITY_DAYS: int = 7
+
+
 class TelegramSettings(BaseSettings):
     TELEGRAM_BOT_TOKEN: SecretStr = SecretStr("")
     # Set once via setWebhook's secret_token param; echoed back on every inbound request
@@ -252,10 +268,10 @@ class NotionSettings(BaseSettings):
     NOTION_WEBHOOK_VERIFICATION_TOKEN: SecretStr = SecretStr("")
     NOTION_WEBHOOK_URL: str = "http://localhost:8000/api/v1/webhooks/notion"
 
-    # A tenant is only eligible for fallback reconciliation if active within this window
-    # — see core/notion/jobs.py::_active_notion_user_ids. Deliberate, temporary substitute
-    # for the PRD's real just-in-time-before-briefing/Scouring trigger (neither exists
-    # yet) — see decisions-log.md.
+    # Gates only the daily reconciliation cron, which covers users with the briefing OFF
+    # (core/notion/jobs.py::_active_notion_user_ids). Briefing users are re-checked just before
+    # each briefing instead — the PRD's just-in-time trigger — with no active-window gate
+    # (decided 2026-10-07).
     NOTION_RECONCILIATION_ACTIVE_WINDOW_DAYS: int = 30
 
     # Initial-extraction chunking (page.created path only) — adjustable defaults, not
@@ -298,6 +314,7 @@ class Settings(
     MemorySettings,
     TaskSettings,
     GoalSettings,
+    BriefingSettings,
     TokenEncryptionSettings,
     GoogleIntegrationSettings,
     GooglePubSubSettings,

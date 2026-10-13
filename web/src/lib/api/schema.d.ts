@@ -563,6 +563,95 @@ export interface paths {
         patch: operations["patch_goal_status_api_v1_goals__goal_id__status_patch"];
         trace?: never;
     };
+    "/api/v1/feed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Feed
+         * @description Newest first, `limit` per page; pass the response's `next_before` as `before` for the next
+         *     (older) page. `next_before` is set whenever a page came back full, so the last page can be
+         *     empty (FastCRUD's cursor rule). The order key is `seq`, which the SSE stream will also use
+         *     as its event id. Answers `304` when the browser's copy is current (core/utils/etag.py).
+         */
+        get: operations["read_feed_api_v1_feed_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feed/{message_id}/response": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Write Feed Response
+         * @description Answer a message with one of its option ids or free text. A message already answered
+         *     gives `accepted: false` with the earlier answer unchanged (a double click isn't an error).
+         *     Only today's briefing can be answered.
+         */
+        post: operations["write_feed_response_api_v1_feed__message_id__response_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/briefing/today": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Todays Briefing
+         * @description `briefing` is null (not a 404) until today's briefing exists, so the screen can say when
+         *     it will arrive (`next_briefing_at`). "Today" is the user's local date.
+         */
+        get: operations["read_todays_briefing_api_v1_briefing_today_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/briefing/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Briefing Settings */
+        get: operations["read_briefing_settings_api_v1_briefing_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Briefing Settings
+         * @description The briefing goes out within 5 minutes after `briefing_time` (a local time in
+         *     `timezone`). Changing `timezone` changes it for the whole account. The response is built
+         *     from the user plus the changes, never from `update()`'s return value (the D-06 lesson).
+         */
+        patch: operations["patch_briefing_settings_api_v1_briefing_settings_patch"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -600,6 +689,168 @@ export interface components {
              * Format: password
              */
             client_secret?: string | null;
+        };
+        /** BriefingPayload */
+        BriefingPayload: {
+            /** What Changed */
+            what_changed: string[];
+            /** Quiet Day */
+            quiet_day: boolean;
+            /**
+             * Changes Since
+             * Format: date-time
+             */
+            changes_since: string;
+            /**
+             * Calendar Status
+             * @enum {string}
+             */
+            calendar_status: "ok" | "not_connected" | "failed";
+            /** Calendar */
+            calendar: components["schemas"]["CalendarEventSnapshot"][];
+        };
+        /** BriefingSettingsRead */
+        BriefingSettingsRead: {
+            /** Briefing Enabled */
+            briefing_enabled: boolean;
+            /**
+             * Briefing Time
+             * Format: time
+             */
+            briefing_time: string;
+            /** Timezone */
+            timezone: string;
+            /** Briefing Telegram Enabled */
+            briefing_telegram_enabled: boolean;
+            /** Next Briefing At */
+            next_briefing_at?: string | null;
+        };
+        /**
+         * BriefingSettingsUpdate
+         * @description All optional; none of the four can be cleared, so an explicit `null` is rejected.
+         *     `briefing_time` is a local wall-clock time; seconds are dropped.
+         */
+        BriefingSettingsUpdate: {
+            /** Briefing Enabled */
+            briefing_enabled?: boolean | null;
+            /** Briefing Time */
+            briefing_time?: string | null;
+            /** Timezone */
+            timezone?: string | null;
+            /** Briefing Telegram Enabled */
+            briefing_telegram_enabled?: boolean | null;
+        };
+        /**
+         * CalendarEventSnapshot
+         * @description One of today's calendar events as the briefing saw it — start/end in the user's zone,
+         *     or empty for an all-day event. Kept so the follow-up can use exact times.
+         */
+        CalendarEventSnapshot: {
+            /** Title */
+            title: string;
+            /** Start */
+            start?: string | null;
+            /** End */
+            end?: string | null;
+            /**
+             * All Day
+             * @default false
+             */
+            all_day: boolean;
+        };
+        /**
+         * FeedMessageRead
+         * @description Flat resolution fields on purpose: FastCRUD selects columns by schema field name, so a
+         *     nested `resolution` object would select nothing.
+         */
+        FeedMessageRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "assistant" | "user";
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "text" | "briefing" | "interrupt" | "task_confirmation" | "scouring_suggestion";
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "in_app" | "telegram";
+            /** Content */
+            content: string;
+            payload?: components["schemas"]["BriefingPayload"] | null;
+            /** Options */
+            options?: components["schemas"]["FeedOption"][] | null;
+            /** Reply To Id */
+            reply_to_id?: string | null;
+            /** Briefing Date */
+            briefing_date?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** Resolved Option Id */
+            resolved_option_id?: string | null;
+            /** Resolved Text */
+            resolved_text?: string | null;
+            /** Resolved Channel */
+            resolved_channel?: ("in_app" | "telegram") | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /**
+         * FeedOption
+         * @description One button. `id` is given by code ("1", "2", …), never by the AI.
+         */
+        FeedOption: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Detail */
+            detail?: string | null;
+        };
+        /**
+         * FeedPageRead
+         * @description Newest first. `next_before` is the `seq` to pass as `before` for the next (older) page;
+         *     it's set whenever a page came back full, so the last page can be empty.
+         */
+        FeedPageRead: {
+            /** Data */
+            data: components["schemas"]["FeedMessageRead"][];
+            /** Next Before */
+            next_before?: number | null;
+        };
+        /**
+         * FeedResponseCreate
+         * @description Answer a feed message: either one of its option ids, or free text — exactly one.
+         */
+        FeedResponseCreate: {
+            /** Option Id */
+            option_id?: string | null;
+            /** Text */
+            text?: string | null;
+        };
+        /**
+         * FeedResponseRead
+         * @description `accepted` is False when the message had already been answered — `message` then shows
+         *     the earlier answer, unchanged.
+         */
+        FeedResponseRead: {
+            /** Accepted */
+            accepted: boolean;
+            message: components["schemas"]["FeedMessageRead"];
         };
         /**
          * GoalCreate
@@ -1076,6 +1327,18 @@ export interface components {
             update_id: number;
             message?: components["schemas"]["TelegramMessage"] | null;
             callback_query?: components["schemas"]["TelegramCallbackQuery"] | null;
+        };
+        /**
+         * TodayBriefingRead
+         * @description `briefing` is null until today's briefing exists — `next_briefing_at` lets the screen
+         *     say when it will arrive.
+         */
+        TodayBriefingRead: {
+            briefing?: components["schemas"]["FeedMessageRead"] | null;
+            /** Briefing Enabled */
+            briefing_enabled: boolean;
+            /** Next Briefing At */
+            next_briefing_at?: string | null;
         };
         /** Token */
         Token: {
@@ -2221,6 +2484,146 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GoalRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_feed_api_v1_feed_get: {
+        parameters: {
+            query?: {
+                before?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedPageRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    write_feed_response_api_v1_feed__message_id__response_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedResponseCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedResponseRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_todays_briefing_api_v1_briefing_today_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TodayBriefingRead"];
+                };
+            };
+        };
+    };
+    read_briefing_settings_api_v1_briefing_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BriefingSettingsRead"];
+                };
+            };
+        };
+    };
+    patch_briefing_settings_api_v1_briefing_settings_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BriefingSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BriefingSettingsRead"];
                 };
             };
             /** @description Validation Error */

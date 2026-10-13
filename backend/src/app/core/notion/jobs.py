@@ -8,13 +8,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from arq import Retry
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, true
 
 from ...crud.crud_notion_connection import crud_notion_connection
 from ...crud.crud_notion_shared_page import crud_notion_shared_page
 from ...models.conversation_message import ConversationMessage
 from ...models.goal import Goal
 from ...models.task import Task
+from ...models.user import User
 from ...schemas.notion_shared_page import NotionSharedPageCreateInternal
 from ..config import settings
 from ..crypto import decrypt_token
@@ -72,8 +73,9 @@ async def _active_notion_user_ids(db: Any, window_days: int) -> set[uuid_pkg.UUI
     with a recent `created_at`/`updated_at` within `window_days` — a new, explicitly-
     stated definition (no existing "last active" concept in this codebase to reuse).
     Deliberately generous (any of three tables): under-counting here means a real edit
-    goes un-reconciled up to `window_days` late, an acceptable failure mode for a stated
-    temporary substitute for the PRD's real JIT-before-briefing/Scouring trigger.
+    goes un-reconciled up to `window_days` late. This is the gate for the daily cron only,
+    which covers users with the briefing off; briefing users are re-checked just before each
+    briefing, with no gate (decisions-log.md 2026-10-07).
 
     Deliberately does NOT filter out soft-deleted tasks or goals: deleting one is itself
     user activity, and FastCRUD's soft delete bumps `updated_at` (decisions-log.md 2026-09-24)."""
@@ -90,30 +92,49 @@ async def _active_notion_user_ids(db: Any, window_days: int) -> set[uuid_pkg.UUI
     return active
 
 
+async def _briefing_user_ids(db: Any) -> set[uuid_pkg.UUID]:
+    result = await db.execute(select(User.id).where(User.briefing_enabled.is_(true())))
+    return set(result.scalars().all())
+
+
 async def reconcile_notion_pages(ctx: dict[str, Any]) -> None:
-    """Cron, daily. A deliberate, temporary substitute for the PRD's actual
-    just-in-time-before-briefing/Scouring trigger (neither feature exists yet) — revisit
-    once they do, at which point reconciliation should likely become on-demand rather
-    than a blind daily sweep. Gated by the 30-day (default) active-user window so a
-    dormant tenant costs nothing."""
+    """Cron, daily — the safety net for users with the briefing OFF. Users with the briefing on
+    are skipped: their Notion is re-checked just before each briefing instead
+    (`reconcile_notion_for_user`, the PRD's just-in-time trigger; decisions-log.md
+    2026-10-07). Gated by the 30-day (default) active-user window so a dormant tenant costs
+    nothing."""
     redis = ctx["redis"]
     async with local_session() as db:
         active_user_ids = await _active_notion_user_ids(db, settings.NOTION_RECONCILIATION_ACTIVE_WINDOW_DAYS)
         if not active_user_ids:
             return
+        briefing_user_ids = await _briefing_user_ids(db)
 
         connections_result = await crud_notion_connection.get_multi(db=db, revoked_at=None)
         for connection in connections_result["data"]:
-            if connection["user_id"] not in active_user_ids:
+            if connection["user_id"] not in active_user_ids or connection["user_id"] in briefing_user_ids:
                 continue
             try:
-                await _reconcile_one_user(db, redis, connection)
+                await reconcile_notion_connection(db, redis, connection)
             except Exception:
                 logger.exception(f"Notion reconciliation failed for connection {connection['id']}")
                 continue
 
 
-async def _reconcile_one_user(db: Any, redis: Any, connection: dict[str, Any]) -> None:
+async def reconcile_notion_for_user(db: Any, redis: Any, user_id: uuid_pkg.UUID) -> bool:
+    """The just-in-time re-check before a user's briefing. False when the user has no active
+    Notion connection. Errors are the caller's to handle (the briefing logs them and goes on
+    with the data it has)."""
+    connection = await crud_notion_connection.get(db=db, user_id=user_id, revoked_at=None)
+    if not connection:
+        return False
+    await reconcile_notion_connection(db, redis, connection)
+    return True
+
+
+async def reconcile_notion_connection(db: Any, redis: Any, connection: dict[str, Any]) -> None:
+    """One user's full re-check, shared by the daily cron and the pre-briefing re-check.
+    Per-page and per-block failures are logged and skipped here."""
     access_token = decrypt_token(connection["access_token"])
     user_id = connection["user_id"]
 

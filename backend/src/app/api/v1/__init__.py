@@ -1,5 +1,7 @@
 from fastapi import APIRouter
 
+from .briefing import router as briefing_router
+from .feed import router as feed_router
 from .goals import router as goals_router
 from .integrations_google import router as integrations_google_router
 from .integrations_notion import router as integrations_notion_router
@@ -36,3 +38,5 @@ router.include_router(integrations_status_router)
 router.include_router(webhooks_notion_router)
 router.include_router(tasks_router)
 router.include_router(goals_router)
+router.include_router(feed_router)
+router.include_router(briefing_router)

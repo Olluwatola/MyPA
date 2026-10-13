@@ -1,24 +1,34 @@
 """Channel-agnostic ad-hoc-chat reply pipeline — sibling to extraction.py/
 onboarding_synthesis.py/retrieval.py, deliberately not Telegram-specific so a future
-in-app chat endpoint can reuse `generate_conversation_reply` unchanged.
+in-app chat endpoint can reuse `generate_conversation_reply` (plus
+`core/briefing/picks.py::apply_typed_pick`) unchanged.
+
+Feature 1.10: the reply step sees today's morning briefing (read from the feed, not from chat
+history — see core/briefing/context.py). While it's still unanswered, the same single call also
+says whether the user's message picks one of its directions or states their own plan — no
+extra LLM call (decided 2026-10-07). Otherwise the call is a plain-text completion as before.
 
 Also owns the `conversation_message` retention cron — co-located here (not in
 `core/telegram/`) since the table itself is channel-agnostic, not Telegram-specific.
 """
 
 import uuid as uuid_pkg
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...crud.crud_conversation_messages import crud_conversation_messages
-from ...schemas.conversation_message import ConversationMessageRead
+from ...crud.crud_users import crud_users
+from ...schemas.conversation_message import BriefingPickDraft, ConversationMessageRead, ConversationReplyDraft
+from ..briefing.context import format_briefing_for_chat, load_todays_briefing
 from ..db.database import local_session
 from ..goals.context import format_goals_for_chat, load_open_goals
 from . import service
-from .provider import LlmMessage
+from .provider import LlmMessage, LlmProviderResponseFormat
 from .retrieval import search_similar_memories
+from .validation_retry import run_with_validation_retry
 
 CONVERSATION_HISTORY_LIMIT = 10
 CONVERSATION_MESSAGE_RETENTION = timedelta(days=7)
@@ -27,11 +37,33 @@ SYSTEM_PROMPT = (
     "You are MyPA, a helpful personal assistant chatting with the user over a messaging "
     "channel. Reply conversationally and concisely, grounding your answer in the "
     "conversation history and any remembered context provided below. When the user asks what "
-    "to focus on, weigh their open goals."
+    "to focus on, weigh their open goals. If a morning briefing is shown below, you can refer to it."
+)
+
+BRIEFING_PICK_INSTRUCTIONS = (
+    "Today's briefing is still waiting for the user's choice. If the user's latest message picks one of "
+    "its directions (by number, by label, or clearly by meaning), set briefing_pick to "
+    '{"kind": "option", "option_id": <that direction\'s id>}. If it clearly states their own plan for the '
+    'day instead, set {"kind": "own_plan"}. Otherwise leave briefing_pick empty. If they did pick, make '
+    "your reply one short, focused next step for that choice (one or two sentences), using exact calendar "
+    "times where useful."
+)
+
+CONVERSATION_REPLY_RESPONSE_FORMAT = LlmProviderResponseFormat(
+    name="reply_to_user", schema_=ConversationReplyDraft.model_json_schema()
 )
 
 
-async def generate_conversation_reply(db: AsyncSession, user_id: uuid_pkg.UUID) -> str:
+@dataclass(frozen=True)
+class ConversationReply:
+    text: str
+    # Today's briefing as the reply step saw it (None if there's none today).
+    briefing: dict[str, Any] | None = None
+    # Set only when the briefing was unanswered and the message answered it.
+    briefing_pick: BriefingPickDraft | None = None
+
+
+async def generate_conversation_reply(db: AsyncSession, user_id: uuid_pkg.UUID) -> ConversationReply:
     """Reads the persisted last-N turns (already includes the just-stored current user
     turn as the most recent row — the caller stores that row BEFORE calling this) and
     generates the next reply. Never risks the current turn appearing twice in the prompt,
@@ -68,10 +100,34 @@ async def generate_conversation_reply(db: AsyncSession, user_id: uuid_pkg.UUID) 
                 ),
             )
         )
+
+    user = await crud_users.get(db=db, id=user_id)
+    briefing = await load_todays_briefing(db, user, datetime.now(UTC)) if user else None
+    if user and briefing:
+        messages.append(LlmMessage(role="system", content=format_briefing_for_chat(briefing, user)))
+    awaiting_pick = briefing is not None and briefing["resolved_at"] is None and bool(briefing["options"])
+    if awaiting_pick:
+        messages.append(LlmMessage(role="system", content=BRIEFING_PICK_INSTRUCTIONS))
+
     messages += [LlmMessage(role=row["role"], content=row["content"]) for row in recent]
 
-    result_completion = await service.llm_service.complete(tier="medium", messages=messages)
-    return result_completion.text
+    if not awaiting_pick:
+        result_completion = await service.llm_service.complete(tier="medium", messages=messages)
+        return ConversationReply(text=result_completion.text, briefing=briefing)
+
+    draft = await run_with_validation_retry(
+        llm_service=service.llm_service,
+        tier="medium",
+        messages=messages,
+        response_format=CONVERSATION_REPLY_RESPONSE_FORMAT,
+        validate=ConversationReplyDraft.model_validate_json,
+    )
+    pick = draft.briefing_pick
+    # Only an option the user was actually shown counts (same rule as 1.9's goal ids).
+    shown = {option["id"] for option in briefing["options"]}  # type: ignore[index]
+    if pick is not None and pick.kind == "option" and pick.option_id not in shown:
+        pick = None
+    return ConversationReply(text=draft.reply, briefing=briefing, briefing_pick=pick)
 
 
 async def cleanup_expired_conversation_messages(ctx: dict[str, Any]) -> None:

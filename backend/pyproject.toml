@@ -36,6 +36,7 @@ dependencies = [
     "pgvector>=0.3.6",
     "cryptography>=45.0.3",
     "google-cloud-pubsub>=2.21.0",
+    "tzdata>=2025.2",
 ]
 
 [build-system]

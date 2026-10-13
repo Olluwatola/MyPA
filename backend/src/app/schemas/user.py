@@ -1,12 +1,30 @@
 import uuid as uuid_pkg
-from datetime import datetime
+from datetime import datetime, time
+from functools import cache
 from typing import Annotated, Any, Literal
+from zoneinfo import available_timezones
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
 
 from ..core.schemas import PersistentDeletion, TimestampSchema, UUIDSchema
 
 OnboardingStatus = Literal["not_started", "pending", "ready", "completed"]
+
+
+@cache
+def _iana_timezones() -> frozenset[str]:
+    return frozenset(available_timezones())
+
+
+def _check_iana_timezone(value: str) -> str:
+    """Exact IANA spelling only. Checking that `ZoneInfo(value)` loads isn't enough: on Windows
+    the lookup is case-insensitive, so "utc" loads there but not on Linux."""
+    if value not in _iana_timezones():
+        raise ValueError("Unknown time zone. Use an IANA name such as 'Africa/Lagos'.")
+    return value
+
+
+IanaTimezone = Annotated[str, AfterValidator(_check_iana_timezone)]
 
 
 class UserBase(BaseModel):
@@ -30,6 +48,12 @@ class User(TimestampSchema, UserBase, UUIDSchema, PersistentDeletion):
     onboarding_suggested_goals: list[dict[str, Any]] | None = None
     onboarding_completed_at: datetime | None = None
 
+    # Morning briefing settings (Feature 1.10) — same documentation-parity note as above.
+    briefing_enabled: bool = True
+    briefing_time: time = time(7, 0)
+    briefing_telegram_enabled: bool = True
+    last_briefing_sent_at: datetime | None = None
+
 
 class UserRead(BaseModel):
     """Public shape — never exposes `hashed_password` or `oauth_sub`."""
@@ -47,7 +71,7 @@ class UserCreate(UserBase):
     model_config = ConfigDict(extra="forbid")
 
     password: Annotated[str, Field(min_length=8, examples=["Str1ngst!"])]
-    timezone: Annotated[str, Field(default="UTC", examples=["Africa/Lagos"])]
+    timezone: Annotated[IanaTimezone, Field(default="UTC", examples=["Africa/Lagos"])]
 
 
 class UserCreateInternal(UserBase):

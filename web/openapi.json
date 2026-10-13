@@ -1929,6 +1929,231 @@
           }
         }
       }
+    },
+    "/api/v1/feed": {
+      "get": {
+        "tags": [
+          "feed"
+        ],
+        "summary": "Read Feed",
+        "description": "Newest first, `limit` per page; pass the response's `next_before` as `before` for the next\n(older) page. `next_before` is set whenever a page came back full, so the last page can be\nempty (FastCRUD's cursor rule). The order key is `seq`, which the SSE stream will also use\nas its event id. Answers `304` when the browser's copy is current (core/utils/etag.py).",
+        "operationId": "read_feed_api_v1_feed_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 30,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedPageRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/feed/{message_id}/response": {
+      "post": {
+        "tags": [
+          "feed"
+        ],
+        "summary": "Write Feed Response",
+        "description": "Answer a message with one of its option ids or free text. A message already answered\ngives `accepted: false` with the earlier answer unchanged (a double click isn't an error).\nOnly today's briefing can be answered.",
+        "operationId": "write_feed_response_api_v1_feed__message_id__response_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Message Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedResponseCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedResponseRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/briefing/today": {
+      "get": {
+        "tags": [
+          "briefing"
+        ],
+        "summary": "Read Todays Briefing",
+        "description": "`briefing` is null (not a 404) until today's briefing exists, so the screen can say when\nit will arrive (`next_briefing_at`). \"Today\" is the user's local date.",
+        "operationId": "read_todays_briefing_api_v1_briefing_today_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodayBriefingRead"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/briefing/settings": {
+      "get": {
+        "tags": [
+          "briefing"
+        ],
+        "summary": "Read Briefing Settings",
+        "operationId": "read_briefing_settings_api_v1_briefing_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BriefingSettingsRead"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "briefing"
+        ],
+        "summary": "Patch Briefing Settings",
+        "description": "The briefing goes out within 5 minutes after `briefing_time` (a local time in\n`timezone`). Changing `timezone` changes it for the whole account. The response is built\nfrom the user plus the changes, never from `update()`'s return value (the D-06 lesson).",
+        "operationId": "patch_briefing_settings_api_v1_briefing_settings_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BriefingSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BriefingSettingsRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -2005,6 +2230,454 @@
           "password"
         ],
         "title": "Body_login_for_access_token_api_v1_login_post"
+      },
+      "BriefingPayload": {
+        "properties": {
+          "what_changed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "What Changed"
+          },
+          "quiet_day": {
+            "type": "boolean",
+            "title": "Quiet Day"
+          },
+          "changes_since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Changes Since"
+          },
+          "calendar_status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_connected",
+              "failed"
+            ],
+            "title": "Calendar Status"
+          },
+          "calendar": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarEventSnapshot"
+            },
+            "type": "array",
+            "title": "Calendar"
+          }
+        },
+        "type": "object",
+        "required": [
+          "what_changed",
+          "quiet_day",
+          "changes_since",
+          "calendar_status",
+          "calendar"
+        ],
+        "title": "BriefingPayload"
+      },
+      "BriefingSettingsRead": {
+        "properties": {
+          "briefing_enabled": {
+            "type": "boolean",
+            "title": "Briefing Enabled"
+          },
+          "briefing_time": {
+            "type": "string",
+            "format": "time",
+            "title": "Briefing Time"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "briefing_telegram_enabled": {
+            "type": "boolean",
+            "title": "Briefing Telegram Enabled"
+          },
+          "next_briefing_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Briefing At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "briefing_enabled",
+          "briefing_time",
+          "timezone",
+          "briefing_telegram_enabled"
+        ],
+        "title": "BriefingSettingsRead"
+      },
+      "BriefingSettingsUpdate": {
+        "properties": {
+          "briefing_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Briefing Enabled"
+          },
+          "briefing_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Briefing Time"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "briefing_telegram_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Briefing Telegram Enabled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BriefingSettingsUpdate",
+        "description": "All optional; none of the four can be cleared, so an explicit `null` is rejected.\n`briefing_time` is a local wall-clock time; seconds are dropped."
+      },
+      "CalendarEventSnapshot": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "all_day": {
+            "type": "boolean",
+            "title": "All Day",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "CalendarEventSnapshot",
+        "description": "One of today's calendar events as the briefing saw it — start/end in the user's zone,\nor empty for an all-day event. Kept so the follow-up can use exact times."
+      },
+      "FeedMessageRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "assistant",
+              "user"
+            ],
+            "title": "Role"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "briefing",
+              "interrupt",
+              "task_confirmation",
+              "scouring_suggestion"
+            ],
+            "title": "Type"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "in_app",
+              "telegram"
+            ],
+            "title": "Channel"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefingPayload"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FeedOption"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
+          "reply_to_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To Id"
+          },
+          "briefing_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Briefing Date"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "resolved_option_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Option Id"
+          },
+          "resolved_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Text"
+          },
+          "resolved_channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "in_app",
+                  "telegram"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Channel"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "seq",
+          "role",
+          "type",
+          "channel",
+          "content",
+          "created_at"
+        ],
+        "title": "FeedMessageRead",
+        "description": "Flat resolution fields on purpose: FastCRUD selects columns by schema field name, so a\nnested `resolution` object would select nothing."
+      },
+      "FeedOption": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "FeedOption",
+        "description": "One button. `id` is given by code (\"1\", \"2\", …), never by the AI."
+      },
+      "FeedPageRead": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/FeedMessageRead"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "FeedPageRead",
+        "description": "Newest first. `next_before` is the `seq` to pass as `before` for the next (older) page;\nit's set whenever a page came back full, so the last page can be empty."
+      },
+      "FeedResponseCreate": {
+        "properties": {
+          "option_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option Id"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FeedResponseCreate",
+        "description": "Answer a feed message: either one of its option ids, or free text — exactly one."
+      },
+      "FeedResponseRead": {
+        "properties": {
+          "accepted": {
+            "type": "boolean",
+            "title": "Accepted"
+          },
+          "message": {
+            "$ref": "#/components/schemas/FeedMessageRead"
+          }
+        },
+        "type": "object",
+        "required": [
+          "accepted",
+          "message"
+        ],
+        "title": "FeedResponseRead",
+        "description": "`accepted` is False when the message had already been answered — `message` then shows\nthe earlier answer, unchanged."
       },
       "GoalCreate": {
         "properties": {
@@ -3328,6 +4001,42 @@
         ],
         "title": "TelegramUpdate",
         "description": "Shape of a Telegram Bot API `Update` payload — `message` and `callback_query` are\nhandled this slice (`allowed_updates=[\"message\", \"callback_query\"]` at `setWebhook`\ntime); `edited_message`/etc are never subscribed to, so they're not modeled here."
+      },
+      "TodayBriefingRead": {
+        "properties": {
+          "briefing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FeedMessageRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "briefing_enabled": {
+            "type": "boolean",
+            "title": "Briefing Enabled"
+          },
+          "next_briefing_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Briefing At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "briefing_enabled"
+        ],
+        "title": "TodayBriefingRead",
+        "description": "`briefing` is null until today's briefing exists — `next_briefing_at` lets the screen\nsay when it will arrive."
       },
       "Token": {
         "properties": {

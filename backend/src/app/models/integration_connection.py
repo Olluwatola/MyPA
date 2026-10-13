@@ -1,7 +1,7 @@
 import uuid as uuid_pkg
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -29,7 +29,11 @@ class IntegrationConnection(Base, UUIDMixin, TimestampMixin):
     type: Mapped[str] = mapped_column(String(20))  # "email" | "calendar"
     provider: Mapped[str] = mapped_column(String(20))  # "google" | "outlook" (outlook unused this slice)
     access_token: Mapped[str] = mapped_column(Text)  # Fernet ciphertext
-    connected_at: Mapped[datetime]
+    # Every datetime column carries an explicit DateTime(timezone=True): a bare
+    # `Mapped[datetime]` is a naive TIMESTAMP on the SQLAlchemy/asyncpg side, and writing this
+    # codebase's aware `datetime.now(UTC)` values raised asyncpg's DataError (D-05, reproduced
+    # on the real Postgres in Feature 1.10; see models/notion_connection.py).
+    connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     # Maps an inbound Gmail Pub/Sub notification (payload carries only the mailbox
     # address, never a user_id) back to a connection row. Doubles as Calendar's
@@ -39,15 +43,17 @@ class IntegrationConnection(Base, UUIDMixin, TimestampMixin):
     )
 
     refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
-    token_expires_at: Mapped[datetime | None] = mapped_column(nullable=True, default=None)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
     scopes: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
-    revoked_at: Mapped[datetime | None] = mapped_column(nullable=True, default=None)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
 
     # Watch/subscription renewal state (both mechanisms expire — see jobs.py's
     # renew_watches_before_expiry).
     watch_channel_id: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)  # Calendar only
     watch_resource_id: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)  # Calendar only
-    watch_expires_at: Mapped[datetime | None] = mapped_column(nullable=True, default=None)  # both
+    watch_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )  # both
     history_id: Mapped[str | None] = mapped_column(String(50), nullable=True, default=None)  # Gmail only
     # Calendar only, Fernet ciphertext
     channel_token: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)

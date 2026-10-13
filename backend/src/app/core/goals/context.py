@@ -22,10 +22,11 @@ logger = logging.getLogger(__name__)
 
 async def load_open_goals(db: AsyncSession, user_id: uuid_pkg.UUID) -> list[dict[str, Any]]:
     """Newest first, capped at `GOAL_CONTEXT_MAX_OPEN_GOALS` so every prompt that carries
-    the list has a bounded size."""
+    the list has a bounded size. The timestamps are for the briefing's goal activity
+    (core/briefing/inputs.py); other callers ignore them."""
     limit = settings.GOAL_CONTEXT_MAX_OPEN_GOALS
     stmt = (
-        select(Goal.id, Goal.title, Goal.description, Goal.horizon)
+        select(Goal.id, Goal.title, Goal.description, Goal.horizon, Goal.created_at, Goal.updated_at)
         .where(Goal.user_id == user_id, Goal.status == "open", Goal.is_deleted.is_(False))
         .order_by(Goal.created_at.desc())
         .limit(limit)

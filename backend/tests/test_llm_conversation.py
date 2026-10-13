@@ -42,12 +42,16 @@ class TestGenerateConversationReply:
             patch(f"{MODULE}.search_similar_memories", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.service.llm_service", mock_llm_service),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.crud_users") as mock_users,
+            patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=None)),
         ):
             mock_crud.get_multi = AsyncMock(return_value={"data": rows})
+            mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
 
             result = await conversation.generate_conversation_reply(mock_db, user_id)
 
-        assert result == "a reply"
+        assert result.text == "a reply"
+        assert result.briefing_pick is None
         call_kwargs = mock_llm_service.complete.call_args.kwargs
         assert call_kwargs["tier"] == "medium"
 
@@ -76,8 +80,11 @@ class TestGenerateConversationReply:
             patch(f"{MODULE}.search_similar_memories", new=AsyncMock(return_value=[memory_record])),
             patch(f"{MODULE}.service.llm_service", mock_llm_service),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.crud_users") as mock_users,
+            patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=None)),
         ):
             mock_crud.get_multi = AsyncMock(return_value={"data": rows})
+            mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
 
             await conversation.generate_conversation_reply(mock_db, user_id)
 
@@ -105,8 +112,11 @@ class TestGenerateConversationReply:
             patch(f"{MODULE}.search_similar_memories", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.service.llm_service", mock_llm_service),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=goals)) as mock_load,
+            patch(f"{MODULE}.crud_users") as mock_users,
+            patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=None)),
         ):
             mock_crud.get_multi = AsyncMock(return_value={"data": _history_rows(user_id)})
+            mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
             await conversation.generate_conversation_reply(mock_db, user_id)
 
         mock_load.assert_awaited_once_with(mock_db, user_id)
@@ -115,6 +125,94 @@ class TestGenerateConversationReply:
         assert "- Launch ClientPal (short term)" in messages[1].content
         assert "- Read more" in messages[1].content
         assert messages[2].content == "hello"
+
+
+def _todays_briefing(**overrides) -> dict:
+    return {
+        "id": uuid4(),
+        "created_at": datetime(2026, 10, 7, 6, 0, tzinfo=UTC),
+        "payload": {"what_changed": ["Sarah wants the proposal by Friday."]},
+        "options": [
+            {"id": "1", "label": "Deadline first", "detail": "Finish the intro."},
+            {"id": "2", "label": "Momentum first", "detail": "Push ClientPal."},
+        ],
+        "resolved_at": None,
+        "resolved_option_id": None,
+        "resolved_text": None,
+        "resolved_channel": None,
+    } | overrides
+
+
+class TestConversationSeesTodaysBriefing:
+    """Required proof (g), typed half: while today's briefing is unanswered the same single call
+    also returns whether the message picked a direction; otherwise the call is unchanged."""
+
+    async def _reply(self, mock_db, briefing, completion_text):
+        user_id = uuid4()
+        completion = LlmCompletionResult(
+            text=completion_text, model="m", provider="p", usage=LlmUsage(prompt_tokens=1, completion_tokens=1)
+        )
+        mock_llm_service = MagicMock()
+        mock_llm_service.complete = AsyncMock(return_value=completion)
+        with (
+            patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
+            patch(f"{MODULE}.search_similar_memories", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.service.llm_service", mock_llm_service),
+            patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.crud_users") as mock_users,
+            patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=briefing)),
+        ):
+            mock_crud.get_multi = AsyncMock(return_value={"data": _history_rows(user_id)})
+            mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "Africa/Lagos"})
+            reply = await conversation.generate_conversation_reply(mock_db, user_id)
+        return reply, mock_llm_service.complete.call_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_unanswered_briefing_uses_structured_output_and_returns_the_pick(self, mock_db):
+        draft = '{"reply": "Good call — start with the intro.", "briefing_pick": {"kind": "option", "option_id": "1"}}'
+        reply, kwargs = await self._reply(mock_db, _todays_briefing(), draft)
+
+        assert reply.text == "Good call — start with the intro."
+        assert reply.briefing_pick is not None and reply.briefing_pick.option_id == "1"
+        assert reply.briefing is not None
+        assert kwargs["tier"] == "medium"
+        assert kwargs["response_format"].name == "reply_to_user"
+        system = [m.content for m in kwargs["messages"] if m.role == "system"]
+        briefing_block = next(s for s in system if s.startswith("Today's morning briefing (sent 07:00)"))
+        assert "[1] Deadline first — Finish the intro." in briefing_block
+        assert "Status: waiting for the user's choice." in briefing_block
+        assert conversation.BRIEFING_PICK_INSTRUCTIONS in system
+
+    @pytest.mark.asyncio
+    async def test_option_not_shown_is_dropped_but_the_reply_still_goes_out(self, mock_db):
+        draft = '{"reply": "Sure.", "briefing_pick": {"kind": "option", "option_id": "7"}}'
+        reply, _ = await self._reply(mock_db, _todays_briefing(), draft)
+        assert reply.text == "Sure."
+        assert reply.briefing_pick is None
+
+    @pytest.mark.asyncio
+    async def test_own_plan_pick(self, mock_db):
+        draft = '{"reply": "Nice plan.", "briefing_pick": {"kind": "own_plan"}}'
+        reply, _ = await self._reply(mock_db, _todays_briefing(), draft)
+        assert reply.briefing_pick is not None and reply.briefing_pick.kind == "own_plan"
+
+    @pytest.mark.asyncio
+    async def test_answered_briefing_is_context_only_with_a_plain_call(self, mock_db):
+        answered = _todays_briefing(
+            resolved_at=datetime(2026, 10, 7, 7, 0, tzinfo=UTC), resolved_option_id="2", resolved_channel="telegram"
+        )
+        reply, kwargs = await self._reply(mock_db, answered, "plain reply")
+        assert reply.text == "plain reply" and reply.briefing_pick is None
+        assert "response_format" not in kwargs
+        system = " ".join(m.content for m in kwargs["messages"] if m.role == "system")
+        assert "Status: the user picked [2] Momentum first on Telegram." in system
+        assert conversation.BRIEFING_PICK_INSTRUCTIONS not in system
+
+    @pytest.mark.asyncio
+    async def test_no_briefing_today_is_unchanged(self, mock_db):
+        reply, kwargs = await self._reply(mock_db, None, "plain reply")
+        assert reply.text == "plain reply" and reply.briefing is None
+        assert "response_format" not in kwargs
 
 
 class TestCleanupExpiredConversationMessages:

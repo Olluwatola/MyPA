@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, ForeignKey
+from sqlalchemy import BigInteger, DateTime, ForeignKey
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,9 +20,12 @@ class TelegramLink(Base, UUIDMixin, TimestampMixin):
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True
     )
     telegram_chat_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
-    linked_at: Mapped[datetime]
+    # Explicit DateTime(timezone=True): a bare `Mapped[datetime]` is naive on the
+    # SQLAlchemy/asyncpg side and rejected this codebase's aware values (D-05, reproduced on
+    # the real Postgres in Feature 1.10; see models/notion_connection.py).
+    linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     # Channel-health signal, updated by the outbound send job (core/telegram/jobs.py) —
     # incremented on failure, reset on success. No "surfaced in-app" UI yet.
     consecutive_failure_count: Mapped[int] = mapped_column(default=0)
-    last_failure_at: Mapped[datetime | None] = mapped_column(nullable=True, default=None)
+    last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)

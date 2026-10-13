@@ -2,7 +2,7 @@
 -failure behavior (mirrors test_integration_jobs.py's pattern) and per-block fault
 isolation for a multi-block edit event."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from arq import Retry
@@ -102,8 +102,9 @@ class TestReconcileNotionPages:
             patch(f"{MODULE}.local_session") as mock_session_factory,
             patch(f"{MODULE}._active_notion_user_ids", new=AsyncMock(return_value={user_id})),
             patch(f"{MODULE}.crud_notion_connection") as mock_conn,
+            patch(f"{MODULE}._briefing_user_ids", new=AsyncMock(return_value=set())),
             patch(
-                f"{MODULE}._reconcile_one_user", new=AsyncMock(side_effect=[RuntimeError("boom"), None])
+                f"{MODULE}.reconcile_notion_connection", new=AsyncMock(side_effect=[RuntimeError("boom"), None])
             ) as mock_reconcile,
         ):
             mock_session_factory.return_value.__aenter__.return_value = AsyncMock()
@@ -111,3 +112,71 @@ class TestReconcileNotionPages:
             await reconcile_notion_pages({"redis": AsyncMock()})
 
         assert mock_reconcile.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_skips_users_who_get_a_briefing(self):
+        """Required proof (d), cron half: briefing users are re-checked before each briefing
+        instead; users with the briefing off are still covered."""
+        from src.app.core.notion.jobs import reconcile_notion_pages
+
+        briefing_user, other_user = uuid7(), uuid7()
+        off_connection = {"id": uuid7(), "user_id": other_user}
+        connections = {"data": [{"id": uuid7(), "user_id": briefing_user}, off_connection]}
+        with (
+            patch(f"{MODULE}.local_session") as mock_session_factory,
+            patch(f"{MODULE}._active_notion_user_ids", new=AsyncMock(return_value={briefing_user, other_user})),
+            patch(f"{MODULE}._briefing_user_ids", new=AsyncMock(return_value={briefing_user})),
+            patch(f"{MODULE}.crud_notion_connection") as mock_conn,
+            patch(f"{MODULE}.reconcile_notion_connection", new=AsyncMock()) as mock_reconcile,
+        ):
+            mock_session_factory.return_value.__aenter__.return_value = AsyncMock()
+            mock_conn.get_multi = AsyncMock(return_value=connections)
+            await reconcile_notion_pages({"redis": AsyncMock()})
+
+        mock_reconcile.assert_awaited_once()
+        assert mock_reconcile.call_args.args[2] is off_connection
+
+    @pytest.mark.asyncio
+    async def test_briefing_user_query_filters_on_the_switch(self):
+        from sqlalchemy.dialects import postgresql
+
+        from src.app.core.notion.jobs import _briefing_user_ids
+
+        db = AsyncMock()
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = [uuid7()]
+        db.execute = AsyncMock(return_value=result)
+        ids = await _briefing_user_ids(db)
+        sql = str(db.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
+        assert "users.briefing_enabled IS true" in sql
+        assert len(ids) == 1
+
+
+class TestReconcileNotionForUser:
+    @pytest.mark.asyncio
+    async def test_no_connection_returns_false(self):
+        from src.app.core.notion.jobs import reconcile_notion_for_user
+
+        with (
+            patch(f"{MODULE}.crud_notion_connection") as mock_conn,
+            patch(f"{MODULE}.reconcile_notion_connection", new=AsyncMock()) as mock_reconcile,
+        ):
+            mock_conn.get = AsyncMock(return_value=None)
+            assert await reconcile_notion_for_user(AsyncMock(), AsyncMock(), uuid7()) is False
+        mock_reconcile.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_active_connection_is_reconciled(self):
+        from src.app.core.notion.jobs import reconcile_notion_for_user
+
+        user_id = uuid7()
+        connection = {"id": uuid7(), "user_id": user_id}
+        with (
+            patch(f"{MODULE}.crud_notion_connection") as mock_conn,
+            patch(f"{MODULE}.reconcile_notion_connection", new=AsyncMock()) as mock_reconcile,
+        ):
+            mock_conn.get = AsyncMock(return_value=connection)
+            assert await reconcile_notion_for_user(AsyncMock(), AsyncMock(), user_id) is True
+        assert mock_conn.get.call_args.kwargs == {"db": mock_conn.get.call_args.kwargs["db"], "user_id": user_id,
+                                                  "revoked_at": None}  # fmt: skip
+        assert mock_reconcile.call_args.args[2] is connection
