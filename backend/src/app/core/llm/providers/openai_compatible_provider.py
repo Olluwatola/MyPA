@@ -42,7 +42,11 @@ class OpenAiCompatibleLlmProvider:
                     f"{self._base_url}/chat/completions",
                     headers={"Authorization": f"Bearer {self._api_key}", "content-type": "application/json"},
                     json=body,
-                    timeout=60.0,
+                    # Local CPU inference (Ollama) can take minutes per call — including a
+                    # cold model load on the first — far longer than a cloud API; a short
+                    # read timeout here is what failed onboarding ingestion. Connect stays
+                    # short so a genuinely-down server still fails fast.
+                    timeout=httpx.Timeout(600.0, connect=30.0),
                 )
 
             response = await execute_with_retry(_post)

@@ -8,6 +8,7 @@
 !.env.example
 *.pem
 *.key
+/keys
 
 # --- OS files ---
 .DS_Store

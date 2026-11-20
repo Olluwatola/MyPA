@@ -334,8 +334,19 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
 
             calendar_access_token = await get_valid_access_token(db, calendar_connection)
             now = datetime.now(UTC)
+            # `singleEvents=true` expands each recurring series into one instance per
+            # occurrence, so a daily meeting over the window arrives as N near-identical
+            # events — each otherwise a full extraction LLM call. Process one representative
+            # per series per run (Google tags every expanded instance with the series'
+            # `recurringEventId`; one-off events have none and are never skipped).
+            seen_series: set[str] = set()
             for event in await calendar_list_events(calendar_access_token, now, now + CALENDAR_INGESTION_WINDOW):
                 event_id = event.get("id")
+                recurring_id = event.get("recurringEventId")
+                if recurring_id is not None:
+                    if recurring_id in seen_series:
+                        continue
+                    seen_series.add(recurring_id)
                 try:
                     content = parse_calendar_event(event)
 

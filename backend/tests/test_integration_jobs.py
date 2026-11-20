@@ -623,6 +623,48 @@ class TestRunOnboardingIngestion:
         }
 
     @pytest.mark.asyncio
+    async def test_recurring_calendar_instances_extracted_once_per_series(self, mock_db):
+        """`singleEvents=true` expands a recurring series into one instance per occurrence;
+        only one representative per series reaches the extraction LLM, while one-off events
+        (no `recurringEventId`) are always processed."""
+        from src.app.schemas.goal import GoalSynthesisResult
+
+        connection = {"id": uuid7()}
+        events = [
+            {"id": "e1", "recurringEventId": "series-A"},
+            {"id": "e2", "recurringEventId": "series-A"},  # skipped — dup of series-A
+            {"id": "e3", "recurringEventId": "series-A"},  # skipped — dup of series-A
+            {"id": "e4", "recurringEventId": "series-B"},
+            {"id": "e5"},  # one-off, always processed
+        ]
+
+        with (
+            patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
+            patch(f"{MODULE}.crud_integration_connections") as mock_conn_crud,
+            patch(f"{MODULE}._write_onboarding_result_if_pending", new=AsyncMock()),
+            patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="access-token")),
+            patch(f"{MODULE}.gmail_list_messages", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=events)),
+            patch(f"{MODULE}.is_item_unchanged", new=AsyncMock(return_value=(False, None))),
+            patch(f"{MODULE}.mark_item_synced", new=AsyncMock()),
+            patch(
+                f"{MODULE}.run_memory_extraction_pipeline",
+                new=AsyncMock(return_value={"summary": "s", "id": uuid7()}),
+            ) as mock_pipeline,
+            patch(
+                f"{MODULE}.call_goal_synthesis_llm",
+                new=AsyncMock(return_value=GoalSynthesisResult(suggested_goals=[])),
+            ),
+        ):
+            mock_conn_crud.get = AsyncMock(return_value=connection)
+
+            await jobs.run_onboarding_ingestion(ctx={}, user_id=str(uuid7()))
+
+        # series-A once (e1), series-B once (e4), one-off e5 = 3 — the two extra series-A
+        # instances (e2, e3) are skipped before any LLM call, not extracted 5 times.
+        assert mock_pipeline.call_count == 3
+
+    @pytest.mark.asyncio
     async def test_transient_outer_failure_retries_before_exhausting(self, mock_db):
         connection = {"id": uuid7()}
 

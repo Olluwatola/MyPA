@@ -1,6 +1,7 @@
 import os
 from enum import Enum
 
+from dotenv import load_dotenv
 from pydantic import SecretStr, computed_field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -330,3 +331,8 @@ class Settings(
 
 
 settings = Settings()
+
+# GOOGLE_APPLICATION_CREDENTIALS is read by google-cloud-pubsub straight from os.environ
+# via standard ADC (not a Settings field), but pydantic only loads .env into the Settings
+# object — nothing else exports it to the process environment. Bridge that gap here.
+load_dotenv(settings.model_config["env_file"])
