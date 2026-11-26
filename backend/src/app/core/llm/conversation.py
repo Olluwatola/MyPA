@@ -20,8 +20,10 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...crud.crud_conversation_messages import crud_conversation_messages
+from ...crud.crud_messages import crud_messages
 from ...crud.crud_users import crud_users
-from ...schemas.conversation_message import BriefingPickDraft, ConversationMessageRead, ConversationReplyDraft
+from ...schemas.conversation_message import BriefingPickDraft, ConversationReplyDraft
+from ...schemas.message import MessageRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
 from ..db.database import local_session
 from ..goals.context import format_goals_for_chat, load_open_goals
@@ -63,20 +65,26 @@ class ConversationReply:
     briefing_pick: BriefingPickDraft | None = None
 
 
-async def generate_conversation_reply(db: AsyncSession, user_id: uuid_pkg.UUID) -> ConversationReply:
-    """Reads the persisted last-N turns (already includes the just-stored current user
-    turn as the most recent row — the caller stores that row BEFORE calling this) and
-    generates the next reply. Never risks the current turn appearing twice in the prompt,
-    since this function only ever reads what's already persisted."""
+async def generate_conversation_reply(
+    db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID
+) -> ConversationReply:
+    """Reads THIS conversation's persisted last-N text turns (already includes the just-stored
+    current user turn as the most recent row — the caller stores that row BEFORE calling this),
+    ordered by `seq`, and generates the next reply. Continuity with other conversations is the
+    memory system's job (search_similar_memories below), not shared raw history. Never risks the
+    current turn appearing twice in the prompt, since this function only ever reads what's already
+    persisted."""
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
 
-    result = await crud_conversation_messages.get_multi(
+    result = await crud_messages.get_multi(
         db=db,
+        conversation_id=conversation_id,
         user_id=user_id,
-        sort_columns="created_at",
+        type="text",  # only conversational turns; briefings/interrupts are injected separately
+        sort_columns="seq",
         sort_orders="desc",
         limit=CONVERSATION_HISTORY_LIMIT,
-        schema_to_select=ConversationMessageRead,
+        schema_to_select=MessageRead,
         return_total_count=False,
     )
     recent = list(reversed(result["data"]))  # type: ignore[arg-type]

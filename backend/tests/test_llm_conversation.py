@@ -1,7 +1,7 @@
-"""Unit tests for core/llm/conversation.py: generate_conversation_reply's exact message
-ordering (system prompt -> optional memory block -> chronological history, latest turn
-appearing exactly once) and tier="medium" usage; cleanup_expired_conversation_messages's
-db_delete call shape."""
+"""Unit tests for core/llm/conversation.py: generate_conversation_reply reads THIS conversation's
+history (scoped by conversation_id, ordered by seq, text turns only) and builds the exact message
+ordering (system prompt -> optional memory block -> chronological history, latest turn appearing
+exactly once) at tier="medium"; cleanup_expired_conversation_messages's db_delete call shape."""
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,7 +16,7 @@ MODULE = "src.app.core.llm.conversation"
 
 
 def _history_rows(user_id):
-    """get_multi returns DESC (most-recent-first); generate_conversation_reply reverses
+    """get_multi returns DESC (most-recent-first by seq); generate_conversation_reply reverses
     it back to chronological order before building the prompt."""
     return [
         {"role": "assistant", "content": "latest turn is most recent", "user_id": user_id},
@@ -29,7 +29,7 @@ def _history_rows(user_id):
 class TestGenerateConversationReply:
     @pytest.mark.asyncio
     async def test_message_ordering_without_memory(self, mock_db):
-        user_id = uuid4()
+        user_id, conversation_id = uuid4(), uuid4()
         rows = _history_rows(user_id)
         completion = LlmCompletionResult(
             text="a reply", model="m", provider="p", usage=LlmUsage(prompt_tokens=1, completion_tokens=1)
@@ -38,7 +38,7 @@ class TestGenerateConversationReply:
         mock_llm_service.complete = AsyncMock(return_value=completion)
 
         with (
-            patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
+            patch(f"{MODULE}.crud_messages") as mock_crud,
             patch(f"{MODULE}.search_similar_memories", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.service.llm_service", mock_llm_service),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
@@ -48,17 +48,22 @@ class TestGenerateConversationReply:
             mock_crud.get_multi = AsyncMock(return_value={"data": rows})
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
 
-            result = await conversation.generate_conversation_reply(mock_db, user_id)
+            result = await conversation.generate_conversation_reply(mock_db, user_id, conversation_id)
 
         assert result.text == "a reply"
         assert result.briefing_pick is None
+        # History is scoped to this conversation's text turns, ordered by seq.
+        get_kwargs = mock_crud.get_multi.call_args.kwargs
+        assert get_kwargs["conversation_id"] == conversation_id
+        assert get_kwargs["user_id"] == user_id
+        assert get_kwargs["type"] == "text"
+        assert get_kwargs["sort_columns"] == "seq"
+
         call_kwargs = mock_llm_service.complete.call_args.kwargs
         assert call_kwargs["tier"] == "medium"
 
         messages = call_kwargs["messages"]
         assert messages[0].role == "system"
-        # No memory block — next message is the chronological history, oldest first,
-        # ending with the latest (most-recent) turn appearing exactly once.
         history = messages[1:]
         assert [m.content for m in history] == [row["content"] for row in reversed(rows)]
         assert history[-1].content == "latest turn is most recent"
@@ -66,7 +71,7 @@ class TestGenerateConversationReply:
 
     @pytest.mark.asyncio
     async def test_includes_memory_block_when_relevant_records_found(self, mock_db):
-        user_id = uuid4()
+        user_id, conversation_id = uuid4(), uuid4()
         rows = _history_rows(user_id)
         completion = LlmCompletionResult(
             text="a reply", model="m", provider="p", usage=LlmUsage(prompt_tokens=1, completion_tokens=1)
@@ -76,7 +81,7 @@ class TestGenerateConversationReply:
         memory_record = MagicMock(summary="user prefers concise replies")
 
         with (
-            patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
+            patch(f"{MODULE}.crud_messages") as mock_crud,
             patch(f"{MODULE}.search_similar_memories", new=AsyncMock(return_value=[memory_record])),
             patch(f"{MODULE}.service.llm_service", mock_llm_service),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
@@ -86,7 +91,7 @@ class TestGenerateConversationReply:
             mock_crud.get_multi = AsyncMock(return_value={"data": rows})
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
 
-            await conversation.generate_conversation_reply(mock_db, user_id)
+            await conversation.generate_conversation_reply(mock_db, user_id, conversation_id)
 
         messages = mock_llm_service.complete.call_args.kwargs["messages"]
         assert messages[0].role == "system"
@@ -99,7 +104,7 @@ class TestGenerateConversationReply:
         """Required proof (h), chat half: the reply sees the user's open goals. Paused,
         dropped, done and deleted goals are excluded by `load_open_goals` itself
         (tests/test_goal_context.py), the only source of this list."""
-        user_id = uuid4()
+        user_id, conversation_id = uuid4(), uuid4()
         completion = LlmCompletionResult(
             text="a reply", model="m", provider="p", usage=LlmUsage(prompt_tokens=1, completion_tokens=1)
         )
@@ -108,7 +113,7 @@ class TestGenerateConversationReply:
         goals = [{"title": "Launch ClientPal", "horizon": "short_term"}, {"title": "Read more", "horizon": None}]
 
         with (
-            patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
+            patch(f"{MODULE}.crud_messages") as mock_crud,
             patch(f"{MODULE}.search_similar_memories", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.service.llm_service", mock_llm_service),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=goals)) as mock_load,
@@ -117,7 +122,7 @@ class TestGenerateConversationReply:
         ):
             mock_crud.get_multi = AsyncMock(return_value={"data": _history_rows(user_id)})
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
-            await conversation.generate_conversation_reply(mock_db, user_id)
+            await conversation.generate_conversation_reply(mock_db, user_id, conversation_id)
 
         mock_load.assert_awaited_once_with(mock_db, user_id)
         messages = mock_llm_service.complete.call_args.kwargs["messages"]
@@ -148,14 +153,14 @@ class TestConversationSeesTodaysBriefing:
     also returns whether the message picked a direction; otherwise the call is unchanged."""
 
     async def _reply(self, mock_db, briefing, completion_text):
-        user_id = uuid4()
+        user_id, conversation_id = uuid4(), uuid4()
         completion = LlmCompletionResult(
             text=completion_text, model="m", provider="p", usage=LlmUsage(prompt_tokens=1, completion_tokens=1)
         )
         mock_llm_service = MagicMock()
         mock_llm_service.complete = AsyncMock(return_value=completion)
         with (
-            patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
+            patch(f"{MODULE}.crud_messages") as mock_crud,
             patch(f"{MODULE}.search_similar_memories", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.service.llm_service", mock_llm_service),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
@@ -164,7 +169,7 @@ class TestConversationSeesTodaysBriefing:
         ):
             mock_crud.get_multi = AsyncMock(return_value={"data": _history_rows(user_id)})
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "Africa/Lagos"})
-            reply = await conversation.generate_conversation_reply(mock_db, user_id)
+            reply = await conversation.generate_conversation_reply(mock_db, user_id, conversation_id)
         return reply, mock_llm_service.complete.call_args.kwargs
 
     @pytest.mark.asyncio

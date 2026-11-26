@@ -1,8 +1,8 @@
 """Unit tests for core/telegram/jobs.py's ARQ job functions:
-`process_telegram_message` (both ConversationMessage rows created with correct
-role/channel, extraction called with the right source_type/source_channel, an extraction
-failure doesn't block the reply) and `send_telegram_message` (failure increments/sets the
-health columns and retries; success resets them)."""
+`process_telegram_message` (routes to a conversation, both Message rows created with the right
+conversation_id/role/channel/type, the send transition fires, extraction called with the right
+source, an extraction failure doesn't block the reply) and `send_telegram_message` (failure
+increments/sets the health columns and retries; success resets them)."""
 
 from datetime import datetime
 from unittest.mock import AsyncMock, patch
@@ -45,19 +45,27 @@ def _mock_cache_lock_available():
 
 class TestProcessTelegramMessage:
     @pytest.mark.asyncio
-    async def test_stores_user_and_assistant_turns_and_sends_reply(self, mock_db):
-        user_id = uuid7()
+    async def test_routes_stores_both_turns_and_sends_reply(self, mock_db):
+        user_id, conversation_id, link_id = uuid7(), uuid7(), uuid7()
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.cache", new=_mock_cache_lock_available()) as mock_cache,
             patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value=None)),
-            patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
+            patch(f"{MODULE}.crud_messages") as mock_crud,
+            patch(f"{MODULE}.crud_users") as mock_users,
+            patch(f"{MODULE}.crud_telegram_link") as mock_link,
+            patch(
+                f"{MODULE}.resolve_target_conversation", new=AsyncMock(return_value={"id": conversation_id})
+            ) as mock_resolve,
+            patch(f"{MODULE}.on_user_sent", new=AsyncMock()) as mock_on_sent,
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()) as mock_extract,
             patch(
                 f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="a reply"))
             ) as mock_reply,
         ):
             mock_crud.create = AsyncMock()
+            mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
+            mock_link.get = AsyncMock(return_value={"id": link_id, "telegram_chat_id": 42})
             ctx = {"redis": AsyncMock()}
 
             await jobs.process_telegram_message(ctx, str(user_id), 42, "hello there")
@@ -65,16 +73,19 @@ class TestProcessTelegramMessage:
         mock_cache.client.set.assert_called_once_with("telegram_processing_lock:42", "1", nx=True, ex=30)
         mock_cache.client.delete.assert_called_once_with("telegram_processing_lock:42")
 
-        assert mock_crud.create.call_count == 2
-        first_call_object = mock_crud.create.call_args_list[0].kwargs["object"]
-        assert first_call_object.role == "user"
-        assert first_call_object.channel == "telegram"
-        assert first_call_object.content == "hello there"
+        # Routed via the resolver; the `send` transition fired with the link id.
+        mock_resolve.assert_awaited_once()
+        mock_on_sent.assert_awaited_once()
+        assert mock_on_sent.await_args.kwargs["telegram_link_id"] == link_id
 
-        second_call_object = mock_crud.create.call_args_list[1].kwargs["object"]
-        assert second_call_object.role == "assistant"
-        assert second_call_object.channel == "telegram"
-        assert second_call_object.content == "a reply"
+        assert mock_crud.create.call_count == 2
+        first = mock_crud.create.call_args_list[0].kwargs["object"]
+        assert first.role == "user" and first.channel == "telegram" and first.content == "hello there"
+        assert first.conversation_id == conversation_id and first.type == "text"
+
+        second = mock_crud.create.call_args_list[1].kwargs["object"]
+        assert second.role == "assistant" and second.channel == "telegram" and second.content == "a reply"
+        assert second.conversation_id == conversation_id
 
         mock_extract.assert_called_once_with(
             db=mock_db,
@@ -84,23 +95,29 @@ class TestProcessTelegramMessage:
             content="hello there",
             embed=True,
         )
-        mock_reply.assert_called_once_with(mock_db, user_id)
+        mock_reply.assert_called_once_with(mock_db, user_id, conversation_id)
         ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "a reply")
 
     @pytest.mark.asyncio
     async def test_extraction_failure_does_not_block_reply(self, mock_db):
-        user_id = uuid7()
+        user_id, conversation_id = uuid7(), uuid7()
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.cache", new=_mock_cache_lock_available()),
             patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value=None)),
-            patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
+            patch(f"{MODULE}.crud_messages") as mock_crud,
+            patch(f"{MODULE}.crud_users") as mock_users,
+            patch(f"{MODULE}.crud_telegram_link") as mock_link,
+            patch(f"{MODULE}.resolve_target_conversation", new=AsyncMock(return_value={"id": conversation_id})),
+            patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(side_effect=Exception("boom"))),
             patch(
                 f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="a reply"))
             ) as mock_reply,
         ):
             mock_crud.create = AsyncMock()
+            mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
+            mock_link.get = AsyncMock(return_value={"id": uuid7()})
             ctx = {"redis": AsyncMock()}
 
             await jobs.process_telegram_message(ctx, str(user_id), 42, "hello there")
@@ -118,7 +135,7 @@ class TestProcessTelegramMessage:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.cache", new=mock_cache),
-            patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
+            patch(f"{MODULE}.crud_messages") as mock_crud,
         ):
             mock_crud.create = AsyncMock()
             with pytest.raises(Retry):
@@ -290,19 +307,23 @@ class TestTypedBriefingPick:
     """Required proof (g), typed half on Telegram."""
 
     async def _message(self, reply, apply_side_effect=None):
-        user_id = uuid7()
+        user_id, conversation_id, link_id = uuid7(), uuid7(), uuid7()
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(AsyncMock())),
             patch(f"{MODULE}.cache", new=_mock_cache_lock_available()),
             patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value=None)),
-            patch(f"{MODULE}.crud_conversation_messages") as mock_conv,
+            patch(f"{MODULE}.crud_messages") as mock_conv,
+            patch(f"{MODULE}.crud_users") as mock_users,
+            patch(f"{MODULE}.crud_telegram_link") as mock_link,
+            patch(f"{MODULE}.resolve_target_conversation", new=AsyncMock(return_value={"id": conversation_id})),
+            patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()),
             patch(f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=reply)),
-            patch(f"{MODULE}.crud_users") as mock_users,
             patch(f"{MODULE}.apply_typed_pick", new=AsyncMock(side_effect=apply_side_effect)) as mock_apply,
         ):
             mock_conv.create = AsyncMock()
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
+            mock_link.get = AsyncMock(return_value={"id": link_id})
             ctx = {"redis": AsyncMock()}
             await jobs.process_telegram_message(ctx, str(user_id), 42, "deadline one please")
         return mock_apply, mock_conv, ctx

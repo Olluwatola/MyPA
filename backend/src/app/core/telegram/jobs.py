@@ -9,16 +9,17 @@ from typing import Any
 import httpx
 from arq import Retry
 
-from ...crud.crud_conversation_messages import crud_conversation_messages
 from ...crud.crud_feed_messages import crud_feed_messages
 from ...crud.crud_goals import crud_goals
+from ...crud.crud_messages import crud_messages
 from ...crud.crud_notion_block_sync import crud_notion_block_sync
 from ...crud.crud_telegram_link import crud_telegram_link
 from ...crud.crud_users import crud_users
-from ...schemas.conversation_message import ConversationMessageCreate
 from ...schemas.feed_message import FeedMessageRead
+from ...schemas.message import MessageCreateInternal
 from ..briefing.context import option_label
 from ..briefing.picks import CALLBACK_PREFIX, apply_typed_pick, parse_briefing_callback, record_briefing_pick
+from ..chat.routing import on_user_sent, resolve_target_conversation
 from ..config import settings
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
@@ -71,11 +72,35 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                 await _resolve_pending_clarification(db, ctx["redis"], chat_id, pending_clarification, text)
                 return
 
-            await crud_conversation_messages.create(
+            # Which conversation does this message join? The pure resolver reads the Telegram head
+            # (active ?? last_messaged) and falls back to today's dated conversation (core/chat/
+            # routing.py). `user` is also needed below for a typed briefing pick.
+            user = await crud_users.get(db=db, id=user_uuid)
+            if not user:
+                logger.warning(f"Telegram message for unknown user {user_id}; dropping.")
+                return
+            link = await crud_telegram_link.get(db=db, telegram_chat_id=chat_id)
+            conversation = await resolve_target_conversation(
+                db, user, "telegram", telegram_link=link, now_utc=datetime.now(UTC)
+            )
+            conversation_id = conversation["id"]
+
+            await crud_messages.create(
                 db=db,
-                object=ConversationMessageCreate(user_id=user_uuid, role="user", channel="telegram", content=text),
-            )  # stored FIRST — even if everything below fails, the raw text isn't lost (the
-            #    whole reason this table exists — Telegram has no getChatHistory equivalent)
+                object=MessageCreateInternal(
+                    user_id=user_uuid,
+                    conversation_id=conversation_id,
+                    role="user",
+                    type="text",
+                    channel="telegram",
+                    content=text,
+                ),
+            )  # stored FIRST — even if everything below fails, the raw text isn't lost (Telegram has
+            #    no getChatHistory equivalent).
+            # The `send` transition: make this conversation the user's last-messaged head and bump its
+            # recency, then commit so the head move is durable regardless of any downstream failure.
+            await on_user_sent(db, conversation_id, datetime.now(UTC), telegram_link_id=link["id"] if link else None)
+            await db.commit()
 
             try:
                 await run_memory_extraction_pipeline(
@@ -90,31 +115,34 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                 logger.exception(f"Telegram message extraction failed for user {user_id}; continuing.")
                 # A broken extraction call must never prevent the user from getting an actual reply.
 
-            reply = await generate_conversation_reply(db, user_uuid)
+            reply = await generate_conversation_reply(db, user_uuid, conversation_id)
             reply_text = reply.text
             if reply.briefing_pick is not None and reply.briefing is not None:
                 # A typed answer to today's briefing (decided 2026-10-07). The reply itself is
                 # the follow-up; a failed save must never stop the reply going out.
                 try:
-                    user = await crud_users.get(db=db, id=user_uuid)
-                    if user:
-                        await apply_typed_pick(
-                            db,
-                            user,
-                            reply.briefing,
-                            reply.briefing_pick,
-                            user_text=text,
-                            reply_text=reply_text,
-                            channel="telegram",
-                        )
+                    await apply_typed_pick(
+                        db,
+                        user,
+                        reply.briefing,
+                        reply.briefing_pick,
+                        user_text=text,
+                        reply_text=reply_text,
+                        channel="telegram",
+                    )
                 except Exception:
                     logger.exception(f"Saving a typed briefing pick failed for user {user_id}; replying anyway.")
                     await db.rollback()
 
-            await crud_conversation_messages.create(
+            await crud_messages.create(
                 db=db,
-                object=ConversationMessageCreate(
-                    user_id=user_uuid, role="assistant", channel="telegram", content=reply_text
+                object=MessageCreateInternal(
+                    user_id=user_uuid,
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    type="text",
+                    channel="telegram",
+                    content=reply_text,
                 ),
             )  # NOT extracted — matches the precedent of not running extraction on content
             #    that structurally can't contain the user's own commitments.

@@ -68,7 +68,7 @@ class TestPendingClarificationRouting:
             patch(f"{TELEGRAM_JOBS_MODULE}.local_session") as mock_session_factory,
             patch(f"{TELEGRAM_JOBS_MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value=pending)),
             patch(f"{TELEGRAM_JOBS_MODULE}._resolve_pending_clarification", new=AsyncMock()) as mock_resolve,
-            patch(f"{TELEGRAM_JOBS_MODULE}.crud_conversation_messages") as mock_conv,
+            patch(f"{TELEGRAM_JOBS_MODULE}.crud_messages") as mock_conv,
             patch(f"{TELEGRAM_JOBS_MODULE}.run_memory_extraction_pipeline", new=AsyncMock()) as mock_extract,
         ):
             mock_cache.client = AsyncMock()
