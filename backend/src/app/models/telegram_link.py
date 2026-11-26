@@ -29,3 +29,15 @@ class TelegramLink(Base, UUIDMixin, TimestampMixin):
     # incremented on failure, reset on success. No "surfaced in-app" UI yet.
     consecutive_failure_count: Mapped[int] = mapped_column(default=0)
     last_failure_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+
+    # Feature 1.10.5 conversation navigation (B-13). `active_conversation_id` = the head the user is
+    # currently viewing (transient — `/reset` clears it); `last_messaged_conversation_id` = the
+    # conversation they last *sent* to (the durable home `/reset` returns to). Only the three named
+    # transitions in core/chat/routing.py write these. Unindexed on purpose — telegram_link is 1 row
+    # per user, so the SET NULL reverse-lookups are trivial.
+    active_conversation_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("conversation.id", ondelete="SET NULL"), nullable=True, default=None
+    )
+    last_messaged_conversation_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("conversation.id", ondelete="SET NULL"), nullable=True, default=None
+    )
