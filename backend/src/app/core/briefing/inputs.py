@@ -20,7 +20,7 @@ from ...crud.crud_integration_connections import crud_integration_connections
 from ...models.goal import Goal
 from ...models.memory_extraction_record import MemoryExtractionRecord
 from ...models.task import Task
-from ...schemas.feed_message import CalendarEventSnapshot
+from ...schemas.message import CalendarEventSnapshot
 from ..config import settings
 from ..goals.context import load_open_goals
 from ..integrations.google_calendar import calendar_list_events

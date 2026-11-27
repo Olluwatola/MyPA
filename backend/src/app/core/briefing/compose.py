@@ -3,7 +3,7 @@
 `payload`, and the options. Pure functions, so they're tested without mocks."""
 
 from ...schemas.briefing import BriefingDraft
-from ...schemas.feed_message import BriefingPayload, FeedOption
+from ...schemas.message import BriefingPayload, FeedOption
 from ..llm.briefing import format_day
 from .inputs import BriefingInputs
 

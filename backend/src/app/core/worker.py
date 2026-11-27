@@ -30,7 +30,6 @@ from .integrations.jobs import (
     renew_watches_before_expiry,
     run_onboarding_ingestion,
 )
-from .llm.conversation import cleanup_expired_conversation_messages
 from .llm.embedding_model import init_embedding_model
 from .notion.completion_sync import sync_status_to_notion
 from .notion.jobs import process_notion_content_updated, reconcile_notion_pages, run_notion_initial_extraction
@@ -82,7 +81,6 @@ class WorkerSettings:
     cron_jobs = [
         cron(pull_gmail_pubsub_notifications, second={0, 15, 30, 45}),  # every 15s
         cron(renew_watches_before_expiry, minute=0),  # hourly
-        cron(cleanup_expired_conversation_messages, hour=3, minute=0),  # daily, arbitrary time
         # Daily safety net for users with the briefing OFF — briefing users get the PRD's
         # just-in-time re-check before each briefing instead (core/notion/jobs.py).
         cron(reconcile_notion_pages, hour=5, minute=0),  # daily, arbitrary time

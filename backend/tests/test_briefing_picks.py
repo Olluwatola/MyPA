@@ -9,7 +9,7 @@ import pytest
 from uuid6 import uuid7
 
 from src.app.core.briefing import picks
-from src.app.schemas.conversation_message import BriefingPickDraft
+from src.app.schemas.message import BriefingPickDraft
 
 MODULE = "src.app.core.briefing.picks"
 

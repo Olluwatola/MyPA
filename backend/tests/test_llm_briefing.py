@@ -14,7 +14,7 @@ from src.app.core.briefing.inputs import BriefingInputs
 from src.app.core.llm import briefing
 from src.app.core.llm.provider import LlmCompletionResult, LlmUsage
 from src.app.schemas.briefing import BriefingDirectionDraft, BriefingDraft
-from src.app.schemas.feed_message import CalendarEventSnapshot
+from src.app.schemas.message import CalendarEventSnapshot
 
 LAGOS = ZoneInfo("Africa/Lagos")
 NOW = datetime(2026, 10, 7, 7, 0, tzinfo=LAGOS)

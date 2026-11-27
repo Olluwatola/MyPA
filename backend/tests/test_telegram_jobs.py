@@ -14,7 +14,7 @@ from uuid6 import uuid7
 
 from src.app.core.llm.conversation import ConversationReply
 from src.app.core.telegram import jobs
-from src.app.schemas.conversation_message import BriefingPickDraft
+from src.app.schemas.message import BriefingPickDraft
 
 MODULE = "src.app.core.telegram.jobs"
 

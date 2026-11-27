@@ -15,8 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...crud.crud_conversations import crud_conversations
 from ...crud.crud_messages import crud_messages
 from ...schemas.conversation import ConversationRead
-from ...schemas.conversation_message import BriefingPickDraft
-from ...schemas.message import MessageChannel, MessageCreateInternal
+from ...schemas.message import BriefingPickDraft, MessageChannel, MessageCreateInternal
 from ..feed.resolution import resolve_message
 from ..logger import logging
 from .schedule import local_now_for

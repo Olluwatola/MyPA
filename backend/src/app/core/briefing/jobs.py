@@ -29,8 +29,7 @@ from ...crud.crud_messages import crud_messages
 from ...crud.crud_telegram_link import crud_telegram_link
 from ...crud.crud_users import crud_users
 from ...models.user import User
-from ...schemas.feed_message import BriefingPayload, FeedOption
-from ...schemas.message import MessageCreateInternal, MessageRead
+from ...schemas.message import BriefingPayload, FeedOption, MessageCreateInternal, MessageRead
 from ..chat.routing import get_or_create_todays_conversation, on_conversation_selected
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds

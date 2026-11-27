@@ -1,9 +1,9 @@
 """Unit tests for core/llm/conversation.py: generate_conversation_reply reads THIS conversation's
 history (scoped by conversation_id, ordered by seq, text turns only) and builds the exact message
 ordering (system prompt -> optional memory block -> chronological history, latest turn appearing
-exactly once) at tier="medium"; cleanup_expired_conversation_messages's db_delete call shape."""
+exactly once) at tier="medium"."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -218,35 +218,3 @@ class TestConversationSeesTodaysBriefing:
         reply, kwargs = await self._reply(mock_db, None, "plain reply")
         assert reply.text == "plain reply" and reply.briefing is None
         assert "response_format" not in kwargs
-
-
-class TestCleanupExpiredConversationMessages:
-    @pytest.mark.asyncio
-    async def test_deletes_rows_older_than_retention_window(self, mock_db):
-        with (
-            patch(f"{MODULE}.local_session", new=lambda: _FakeSessionCM(mock_db)),
-            patch(f"{MODULE}.crud_conversation_messages") as mock_crud,
-        ):
-            mock_crud.db_delete = AsyncMock()
-
-            await conversation.cleanup_expired_conversation_messages(ctx={})
-
-        mock_crud.db_delete.assert_called_once()
-        call_kwargs = mock_crud.db_delete.call_args.kwargs
-        assert call_kwargs["db"] == mock_db
-        assert call_kwargs["allow_multiple"] is True
-
-        cutoff = call_kwargs["created_at__lt"]
-        expected = datetime.now(UTC) - timedelta(days=7)
-        assert abs((expected - cutoff).total_seconds()) < 5
-
-
-class _FakeSessionCM:
-    def __init__(self, db):
-        self._db = db
-
-    async def __aenter__(self):
-        return self._db
-
-    async def __aexit__(self, *exc_info):
-        return False

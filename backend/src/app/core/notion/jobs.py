@@ -12,8 +12,8 @@ from sqlalchemy import or_, select, true
 
 from ...crud.crud_notion_connection import crud_notion_connection
 from ...crud.crud_notion_shared_page import crud_notion_shared_page
-from ...models.conversation_message import ConversationMessage
 from ...models.goal import Goal
+from ...models.message import Message
 from ...models.task import Task
 from ...models.user import User
 from ...schemas.notion_shared_page import NotionSharedPageCreateInternal
@@ -69,7 +69,7 @@ async def process_notion_content_updated(ctx: dict[str, Any], page_id: str, upda
 
 
 async def _active_notion_user_ids(db: Any, window_days: int) -> set[uuid_pkg.UUID]:
-    """A user counts as active if they have a `ConversationMessage`, `Task`, or `Goal`
+    """A user counts as active if they have a `Message`, `Task`, or `Goal`
     with a recent `created_at`/`updated_at` within `window_days` — a new, explicitly-
     stated definition (no existing "last active" concept in this codebase to reuse).
     Deliberately generous (any of three tables): under-counting here means a real edit
@@ -81,7 +81,7 @@ async def _active_notion_user_ids(db: Any, window_days: int) -> set[uuid_pkg.UUI
     user activity, and FastCRUD's soft delete bumps `updated_at` (decisions-log.md 2026-09-24)."""
     threshold = datetime.now(UTC) - timedelta(days=window_days)
 
-    conversation_ids = select(ConversationMessage.user_id).where(ConversationMessage.created_at >= threshold)
+    conversation_ids = select(Message.user_id).where(Message.created_at >= threshold)
     task_ids = select(Task.user_id).where(or_(Task.created_at >= threshold, Task.updated_at >= threshold))
     goal_ids = select(Goal.user_id).where(or_(Goal.created_at >= threshold, Goal.updated_at >= threshold))
 

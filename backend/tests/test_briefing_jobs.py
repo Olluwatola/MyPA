@@ -16,7 +16,7 @@ from uuid6 import uuid7
 
 from src.app.core.briefing import jobs
 from src.app.schemas.briefing import BriefingDirectionDraft, BriefingDraft
-from src.app.schemas.feed_message import BriefingPayload
+from src.app.schemas.message import BriefingPayload
 
 MODULE = "src.app.core.briefing.jobs"
 

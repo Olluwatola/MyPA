@@ -1,16 +1,55 @@
 import uuid as uuid_pkg
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, field_serializer
-
-# Shared payload/option shapes are imported from feed_message for now; Slice 5 (which drops
-# feed_message) relocates them here.
-from .feed_message import BriefingPayload, FeedOption
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
 MessageType = Literal["text", "briefing", "interrupt", "task_confirmation", "scouring_suggestion"]
 MessageRole = Literal["user", "assistant"]
 MessageChannel = Literal["in_app", "telegram"]
+
+
+class FeedOption(BaseModel):
+    """One option button on a briefing/interrupt. `id` is given by code ("1", "2", …), never by the AI."""
+
+    id: str
+    label: str
+    detail: str | None = None
+
+
+class CalendarEventSnapshot(BaseModel):
+    """One of today's calendar events as the briefing saw it — start/end in the user's zone, or
+    empty for an all-day event. Kept so the follow-up can use exact times."""
+
+    title: str
+    start: datetime | None = None
+    end: datetime | None = None
+    all_day: bool = False
+
+
+class BriefingPayload(BaseModel):
+    what_changed: list[str]
+    quiet_day: bool
+    changes_since: datetime
+    calendar_status: Literal["ok", "not_connected", "failed"]
+    calendar: list[CalendarEventSnapshot]
+
+
+class BriefingPickDraft(BaseModel):
+    """Set by the chat reply step when the user's message answers today's briefing:
+    `option` = it picks one of the directions (`option_id` = that direction's id),
+    `own_plan` = it states the user's own plan instead."""
+
+    kind: Literal["option", "own_plan"]
+    option_id: str | None = None
+
+
+class ConversationReplyDraft(BaseModel):
+    """The chat reply's structured output — used only while today's briefing is still unanswered
+    (core/llm/conversation.py); otherwise the reply is plain text."""
+
+    reply: str
+    briefing_pick: BriefingPickDraft | None = None
 
 
 class MessageBase(BaseModel):
@@ -80,3 +119,35 @@ class MessageRead(BaseModel):
     resolved_text: str | None = None
     resolved_channel: MessageChannel | None = None
     created_at: datetime
+
+
+class FeedPageRead(BaseModel):
+    """The in-app feed page (GET /feed). Newest first; `next_before` is the `seq` to pass as
+    `before` for the next (older) page — set whenever a page came back full, so the last page can be
+    empty."""
+
+    data: list[MessageRead]
+    next_before: int | None = None
+
+
+class FeedResponseCreate(BaseModel):
+    """Answer a message: either one of its option ids, or free text — exactly one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    option_id: str | None = None
+    text: Annotated[str | None, Field(min_length=1, max_length=2000)] = None
+
+    @model_validator(mode="after")
+    def exactly_one_answer(self) -> "FeedResponseCreate":
+        if (self.option_id is None) == (self.text is None):
+            raise ValueError("Send exactly one of option_id or text.")
+        return self
+
+
+class FeedResponseRead(BaseModel):
+    """`accepted` is False when the message had already been answered — `message` then shows the
+    earlier answer, unchanged."""
+
+    accepted: bool
+    message: MessageRead

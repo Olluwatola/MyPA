@@ -7,25 +7,19 @@ Feature 1.10: the reply step sees today's morning briefing (read from the feed, 
 history — see core/briefing/context.py). While it's still unanswered, the same single call also
 says whether the user's message picks one of its directions or states their own plan — no
 extra LLM call (decided 2026-10-07). Otherwise the call is a plain-text completion as before.
-
-Also owns the `conversation_message` retention cron — co-located here (not in
-`core/telegram/`) since the table itself is channel-agnostic, not Telegram-specific.
 """
 
 import uuid as uuid_pkg
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...crud.crud_conversation_messages import crud_conversation_messages
 from ...crud.crud_messages import crud_messages
 from ...crud.crud_users import crud_users
-from ...schemas.conversation_message import BriefingPickDraft, ConversationReplyDraft
-from ...schemas.message import MessageRead
+from ...schemas.message import BriefingPickDraft, ConversationReplyDraft, MessageRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
-from ..db.database import local_session
 from ..goals.context import format_goals_for_chat, load_open_goals
 from . import service
 from .provider import LlmMessage, LlmProviderResponseFormat
@@ -33,7 +27,6 @@ from .retrieval import search_similar_memories
 from .validation_retry import run_with_validation_retry
 
 CONVERSATION_HISTORY_LIMIT = 10
-CONVERSATION_MESSAGE_RETENTION = timedelta(days=7)
 
 SYSTEM_PROMPT = (
     "You are MyPA, a helpful personal assistant chatting with the user over a messaging "
@@ -136,12 +129,3 @@ async def generate_conversation_reply(
     if pick is not None and pick.kind == "option" and pick.option_id not in shown:
         pick = None
     return ConversationReply(text=draft.reply, briefing=briefing, briefing_pick=pick)
-
-
-async def cleanup_expired_conversation_messages(ctx: dict[str, Any]) -> None:
-    """Cron, daily. The 7-day window is a deliberate privacy-conscious middle ground —
-    only the verbatim raw text expires; the summarized memory from extraction survives
-    indefinitely regardless."""
-    cutoff = datetime.now(UTC) - CONVERSATION_MESSAGE_RETENTION
-    async with local_session() as db:
-        await crud_conversation_messages.db_delete(db=db, allow_multiple=True, created_at__lt=cutoff)

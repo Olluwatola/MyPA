@@ -12,7 +12,7 @@ from uuid6 import uuid7
 
 from src.app.api.v1.feed import read_feed, write_feed_response
 from src.app.core.exceptions.http_exceptions import BadRequestException, ForbiddenException, NotFoundException
-from src.app.schemas.feed_message import FeedResponseCreate
+from src.app.schemas.message import FeedResponseCreate
 
 MODULE = "src.app.api.v1.feed"
 

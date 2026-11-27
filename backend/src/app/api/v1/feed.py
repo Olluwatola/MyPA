@@ -19,8 +19,7 @@ from ...core.exceptions.http_exceptions import BadRequestException, ForbiddenExc
 from ...core.utils import queue
 from ...core.utils.etag import with_etag
 from ...crud.crud_messages import crud_messages
-from ...schemas.feed_message import FeedPageRead, FeedResponseCreate, FeedResponseRead
-from ...schemas.message import MessageRead
+from ...schemas.message import FeedPageRead, FeedResponseCreate, FeedResponseRead, MessageRead
 from ..dependencies import get_current_user
 
 router = APIRouter(prefix="/feed", tags=["feed"])

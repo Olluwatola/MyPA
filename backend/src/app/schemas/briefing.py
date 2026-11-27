@@ -6,7 +6,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .feed_message import FeedMessageRead
+from .message import MessageRead
 from .user import IanaTimezone
 
 
@@ -67,6 +67,6 @@ class TodayBriefingRead(BaseModel):
     """`briefing` is null until today's briefing exists — `next_briefing_at` lets the screen
     say when it will arrive."""
 
-    briefing: FeedMessageRead | None = None
+    briefing: MessageRead | None = None
     briefing_enabled: bool
     next_briefing_at: datetime | None = None
