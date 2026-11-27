@@ -18,18 +18,20 @@ hour, which blocks the same id — so the next attempt comes about an hour later
 
 import uuid as uuid_pkg
 from collections.abc import Mapping
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from arq import ArqRedis, Retry
 from sqlalchemy import select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...crud.crud_feed_messages import crud_feed_messages
+from ...crud.crud_messages import crud_messages
 from ...crud.crud_telegram_link import crud_telegram_link
 from ...crud.crud_users import crud_users
 from ...models.user import User
-from ...schemas.feed_message import BriefingPayload, FeedMessageCreateInternal, FeedMessageRead, FeedOption
+from ...schemas.feed_message import BriefingPayload, FeedOption
+from ...schemas.message import MessageCreateInternal, MessageRead
+from ..chat.routing import get_or_create_todays_conversation
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
 from ..llm.briefing import call_briefing_llm
@@ -114,9 +116,7 @@ async def run_morning_briefing(ctx: dict[str, Any], user_id: str, local_date: st
             raise Retry(defer=_retry_delay_seconds(job_try)) from exc
 
         content, payload, options = compose_briefing(inputs, draft)
-        row = await _save_briefing(
-            db, user_uuid, date.fromisoformat(local_date), content, payload, options, datetime.now(UTC)
-        )
+        row = await _save_briefing(db, user_uuid, content, payload, options, datetime.now(UTC))
         if row is None:
             logger.info(f"Briefing for user {user_id} was already sent today by another run; not saving a second.")
             return
@@ -126,7 +126,6 @@ async def run_morning_briefing(ctx: dict[str, Any], user_id: str, local_date: st
 async def _save_briefing(
     db: AsyncSession,
     user_id: uuid_pkg.UUID,
-    local_date: date,
     content: str,
     payload: BriefingPayload,
     options: list[FeedOption] | None,
@@ -142,19 +141,22 @@ async def _save_briefing(
         await db.rollback()
         return None
 
-    row: dict[str, Any] = await crud_feed_messages.create(
+    # Same user-row lock is already held above, so get-or-create runs in this transaction; the
+    # briefing is the day's conversation's first message (or joins one Telegram already opened).
+    conversation = await get_or_create_todays_conversation(db, {"id": user_id, "timezone": locked.timezone}, now)
+    row: dict[str, Any] = await crud_messages.create(
         db=db,
-        object=FeedMessageCreateInternal(
+        object=MessageCreateInternal(
             user_id=user_id,
+            conversation_id=conversation["id"],
             role="assistant",
             type="briefing",
             channel="in_app",
             content=content,
             payload=payload,
             options=options,
-            briefing_date=local_date,
         ),
-        schema_to_select=FeedMessageRead,
+        schema_to_select=MessageRead,
         commit=False,
     )
     await db.execute(update(User).where(User.id == user_id).values(last_briefing_sent_at=now))
@@ -187,7 +189,7 @@ def fallback_follow_up(briefing: Mapping[str, Any]) -> str:
     return "Got it — I'll keep your plan in mind today."
 
 
-async def send_briefing_follow_up(ctx: dict[str, Any], feed_message_id: str) -> None:
+async def send_briefing_follow_up(ctx: dict[str, Any], message_id: str) -> None:
     """After a TAPPED pick (the pick itself is already saved). Idempotent: stops if a follow-up
     for this briefing exists. Sent back on Telegram when the pick came from there — not gated by
     `briefing_telegram_enabled`, since the user just used Telegram.
@@ -197,10 +199,10 @@ async def send_briefing_follow_up(ctx: dict[str, Any], feed_message_id: str) -> 
     and it only loses a short reply."""
     job_try = ctx.get("job_try", 1)
     async with local_session() as db:
-        briefing = await crud_feed_messages.get(db=db, id=uuid_pkg.UUID(feed_message_id))
+        briefing = await crud_messages.get(db=db, id=uuid_pkg.UUID(message_id))
         if not briefing or briefing["resolved_at"] is None:
             return
-        if await crud_feed_messages.exists(db=db, reply_to_id=briefing["id"], role="assistant"):
+        if await crud_messages.exists(db=db, reply_to_id=briefing["id"], role="assistant"):
             return
 
         user = await crud_users.get(db=db, id=briefing["user_id"])
@@ -210,7 +212,7 @@ async def send_briefing_follow_up(ctx: dict[str, Any], feed_message_id: str) -> 
         except Exception as exc:
             if job_try < BRIEFING_FOLLOW_UP_MAX_TRIES:
                 raise Retry(defer=_retry_delay_seconds(job_try)) from exc
-            logger.exception(f"Briefing follow-up LLM call failed for {feed_message_id}; sending the fixed reply.")
+            logger.exception(f"Briefing follow-up LLM call failed for {message_id}; sending the fixed reply.")
             text = fallback_follow_up(briefing)
 
         await save_follow_up(db, briefing, text)

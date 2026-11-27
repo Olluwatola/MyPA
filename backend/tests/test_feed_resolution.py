@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from uuid6 import uuid7
 
-from src.app.core.feed.resolution import resolve_feed_message
+from src.app.core.feed.resolution import resolve_message
 
 
 def _db(returned_id) -> MagicMock:
@@ -19,19 +19,19 @@ def _db(returned_id) -> MagicMock:
     return db
 
 
-class TestResolveFeedMessage:
+class TestResolveMessage:
     @pytest.mark.asyncio
     async def test_conditional_update_on_unanswered_own_row(self):
         message_id, user_id = uuid7(), uuid7()
         db = _db(message_id)
-        accepted = await resolve_feed_message(db, message_id, user_id, option_id="2", text=None, channel="telegram")
+        accepted = await resolve_message(db, message_id, user_id, option_id="2", text=None, channel="telegram")
 
         assert accepted is True
         sql = str(db.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
-        assert sql.startswith("UPDATE feed_message SET")
-        assert "feed_message.resolved_at IS NULL" in sql
-        assert "feed_message.user_id =" in sql
-        assert "RETURNING feed_message.id" in sql
+        assert sql.startswith("UPDATE message SET")
+        assert "message.resolved_at IS NULL" in sql
+        assert "message.user_id =" in sql
+        assert "RETURNING message.id" in sql
         params = db.execute.call_args.args[0].compile().params
         assert params["resolved_option_id"] == "2" and params["resolved_channel"] == "telegram"
         db.commit.assert_awaited_once()
@@ -39,4 +39,4 @@ class TestResolveFeedMessage:
     @pytest.mark.asyncio
     async def test_already_answered_returns_false(self):
         db = _db(None)
-        assert await resolve_feed_message(db, uuid7(), uuid7(), option_id="1", text=None, channel="in_app") is False
+        assert await resolve_message(db, uuid7(), uuid7(), option_id="1", text=None, channel="in_app") is False

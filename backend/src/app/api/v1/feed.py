@@ -18,8 +18,9 @@ from ...core.db.database import async_get_db
 from ...core.exceptions.http_exceptions import BadRequestException, ForbiddenException, NotFoundException
 from ...core.utils import queue
 from ...core.utils.etag import with_etag
-from ...crud.crud_feed_messages import crud_feed_messages
-from ...schemas.feed_message import FeedMessageRead, FeedPageRead, FeedResponseCreate, FeedResponseRead
+from ...crud.crud_messages import crud_messages
+from ...schemas.feed_message import FeedPageRead, FeedResponseCreate, FeedResponseRead
+from ...schemas.message import MessageRead
 from ..dependencies import get_current_user
 
 router = APIRouter(prefix="/feed", tags=["feed"])
@@ -31,7 +32,7 @@ PICK_ERRORS = {
 
 
 async def _get_owned_message(db: AsyncSession, message_id: uuid_pkg.UUID, current_user: dict) -> dict[str, Any]:
-    message = await crud_feed_messages.get(db=db, id=message_id)
+    message = await crud_messages.get(db=db, id=message_id)
     if not message:
         raise NotFoundException("Message not found.")
     if message["user_id"] != current_user["id"]:
@@ -52,11 +53,11 @@ async def read_feed(
     (older) page. `next_before` is set whenever a page came back full, so the last page can be
     empty (FastCRUD's cursor rule). The order key is `seq`, which the SSE stream will also use
     as its event id. Answers `304` when the browser's copy is current (core/utils/etag.py)."""
-    page = await crud_feed_messages.get_multi_by_cursor(
+    page = await crud_messages.get_multi_by_cursor(
         db=db,
         cursor=before,
         limit=limit,
-        schema_to_select=FeedMessageRead,
+        schema_to_select=MessageRead,
         sort_column="seq",
         sort_order="desc",
         user_id=current_user["id"],
@@ -91,5 +92,5 @@ async def write_feed_response(
     if outcome in PICK_ERRORS:
         raise BadRequestException(PICK_ERRORS[outcome])
 
-    current = await crud_feed_messages.get(db=db, id=message_id, schema_to_select=FeedMessageRead)
+    current = await crud_messages.get(db=db, id=message_id, schema_to_select=MessageRead)
     return {"accepted": outcome == "accepted", "message": current}

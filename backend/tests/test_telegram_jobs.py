@@ -253,7 +253,7 @@ class TestBriefingCallback:
         with (
             patch(f"{MODULE}.telegram_answer_callback_query", new=AsyncMock()) as mock_answer,
             patch(f"{MODULE}.local_session", new=fake_local_session(AsyncMock())),
-            patch(f"{MODULE}.crud_feed_messages") as mock_feed,
+            patch(f"{MODULE}.crud_messages") as mock_feed,
             patch(f"{MODULE}.crud_users") as mock_users,
             patch(f"{MODULE}.record_briefing_pick", new=AsyncMock(return_value=outcome)) as mock_pick,
         ):
@@ -337,11 +337,7 @@ class TestTypedBriefingPick:
 
         args, kwargs = mock_apply.call_args
         assert args[2] is briefing and args[3] is pick
-        assert kwargs == {
-            "user_text": "deadline one please",
-            "reply_text": "Good call — start the intro.",
-            "channel": "telegram",
-        }
+        assert kwargs == {"user_text": "deadline one please", "channel": "telegram"}
         assert mock_conv.create.call_count == 2
         ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "Good call — start the intro.")
 

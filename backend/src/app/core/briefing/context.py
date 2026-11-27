@@ -12,27 +12,34 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...models.feed_message import FeedMessage
-from ...schemas.feed_message import FeedMessageRead
+from ...models.conversation import Conversation
+from ...models.message import Message
+from ...schemas.message import MessageRead
 from .schedule import local_now_for, user_zone
 
 _CHANNEL_LABEL = {"telegram": "on Telegram", "in_app": "in the app"}
 
 
 async def load_todays_briefing(db: AsyncSession, user: Mapping[str, Any], now_utc: datetime) -> dict[str, Any] | None:
-    """The newest briefing whose `briefing_date` is the user's local today (partial index
-    `ix_feed_message_user_id_briefing_date`), as a `FeedMessageRead`-shaped dict."""
+    """The newest briefing message in the user's today-dated conversation (the day's
+    `daily_briefing` conversation carries `briefing_date`), as a `MessageRead`-shaped dict."""
     today = local_now_for(user, now_utc).date()
     stmt = (
-        select(FeedMessage)
-        .where(FeedMessage.user_id == user["id"], FeedMessage.type == "briefing", FeedMessage.briefing_date == today)
-        .order_by(FeedMessage.seq.desc())
+        select(Message)
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .where(
+            Message.user_id == user["id"],
+            Message.type == "briefing",
+            Conversation.kind == "daily_briefing",
+            Conversation.briefing_date == today,
+        )
+        .order_by(Message.seq.desc())
         .limit(1)
     )
     row = (await db.execute(stmt)).scalars().first()
     if row is None:
         return None
-    return FeedMessageRead.model_validate(row, from_attributes=True).model_dump()
+    return MessageRead.model_validate(row, from_attributes=True).model_dump()
 
 
 def option_label(briefing: Mapping[str, Any], option_id: str | None) -> str | None:

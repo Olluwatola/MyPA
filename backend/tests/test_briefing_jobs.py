@@ -5,7 +5,7 @@ saved regardless — see test_briefing_inputs.py for the calendar half), (f) the
 and the on/off switch, (i) an empty day gets a short briefing with no LLM call; plus the
 follow-up job and the worker registration."""
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -177,8 +177,7 @@ class TestRunMorningBriefing:
         m["reconcile"].assert_awaited_once()
         m["llm"].assert_awaited_once()
         assert calls == ["save", "deliver"]  # in-app copy committed before anything goes to Telegram
-        assert m["save"].call_args.args[3] == "text"
-        assert m["save"].call_args.args[2] == date.fromisoformat(_today())
+        assert m["save"].call_args.args[2] == "text"  # (db, user_id, content, payload, options, now)
 
     @pytest.mark.asyncio
     async def test_notion_error_does_not_block_the_briefing(self):
@@ -235,16 +234,20 @@ class TestSaveBriefing:
     async def test_locks_the_user_row_then_inserts_and_marks_sent(self):
         db = self._db(None)
         now = datetime.now(UTC)
-        with patch(f"{MODULE}.crud_feed_messages") as mock_crud:
+        conv_id = uuid7()
+        with (
+            patch(f"{MODULE}.crud_messages") as mock_crud,
+            patch(f"{MODULE}.get_or_create_todays_conversation", new=AsyncMock(return_value={"id": conv_id})),
+        ):
             mock_crud.create = AsyncMock(return_value={"id": uuid7()})
-            row = await jobs._save_briefing(db, uuid7(), now.date(), "text", _payload(), None, now)
+            row = await jobs._save_briefing(db, uuid7(), "text", _payload(), None, now)
 
         lock_sql = str(db.execute.call_args_list[0].args[0].compile(dialect=postgresql.dialect()))
         assert "FOR UPDATE" in lock_sql
         created = mock_crud.create.call_args.kwargs
         assert created["commit"] is False
         assert created["object"].type == "briefing"
-        assert created["object"].briefing_date == now.date()
+        assert created["object"].conversation_id == conv_id  # the day's conversation
         mark_sql = str(db.execute.call_args_list[1].args[0].compile(dialect=postgresql.dialect()))
         assert "UPDATE users SET" in mark_sql and "last_briefing_sent_at" in mark_sql
         db.commit.assert_awaited_once()
@@ -255,9 +258,9 @@ class TestSaveBriefing:
         """(a) under two workers: after waiting on the lock, the second sees today's send."""
         now = datetime.now(UTC)
         db = self._db(now - timedelta(seconds=5))
-        with patch(f"{MODULE}.crud_feed_messages") as mock_crud:
+        with patch(f"{MODULE}.crud_messages") as mock_crud:
             mock_crud.create = AsyncMock()
-            row = await jobs._save_briefing(db, uuid7(), now.date(), "text", _payload(), None, now)
+            row = await jobs._save_briefing(db, uuid7(), "text", _payload(), None, now)
         assert row is None
         mock_crud.create.assert_not_called()
         db.rollback.assert_awaited_once()
@@ -337,7 +340,7 @@ class _FollowUpRun:
         self.exists = exists
         self.patches = {
             "local_session": patch(f"{MODULE}.local_session", new=fake_local_session(self.db)),
-            "feed": patch(f"{MODULE}.crud_feed_messages"),
+            "feed": patch(f"{MODULE}.crud_messages"),
             "users": patch(f"{MODULE}.crud_users"),
             "link": patch(f"{MODULE}.crud_telegram_link"),
             "llm": patch(f"{MODULE}.call_briefing_follow_up_llm", new=AsyncMock(return_value="Start the intro now.")),

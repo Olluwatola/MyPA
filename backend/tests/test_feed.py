@@ -52,7 +52,7 @@ class _FakeCursorCrud:
 class TestReadFeed:
     @pytest.mark.asyncio
     async def test_query_shape(self, mock_db, current_user_dict):
-        with patch(f"{MODULE}.crud_feed_messages") as mock_crud:
+        with patch(f"{MODULE}.crud_messages") as mock_crud:
             mock_crud.get_multi_by_cursor = AsyncMock(return_value={"data": [], "next_cursor": None})
             payload = await read_feed(_request(), Response(), current_user_dict, mock_db, before=812, limit=30)
         kwargs = mock_crud.get_multi_by_cursor.call_args.kwargs
@@ -66,7 +66,7 @@ class TestReadFeed:
         """(h) page 2 is exactly the rows below page 1's last seq — a new row in between
         doesn't repeat or skip anything."""
         fake = _FakeCursorCrud([_row(seq) for seq in range(1, 6)])
-        with patch(f"{MODULE}.crud_feed_messages", new=fake):
+        with patch(f"{MODULE}.crud_messages", new=fake):
             first = await read_feed(_request(), Response(), current_user_dict, mock_db, before=None, limit=2)
             fake.rows.append(_row(6))  # arrives between the two page loads
             second = await read_feed(
@@ -82,7 +82,7 @@ class TestReadFeed:
 
     @pytest.mark.asyncio
     async def test_unchanged_page_is_a_304(self, mock_db, current_user_dict):
-        with patch(f"{MODULE}.crud_feed_messages") as mock_crud:
+        with patch(f"{MODULE}.crud_messages") as mock_crud:
             mock_crud.get_multi_by_cursor = AsyncMock(return_value={"data": [], "next_cursor": None})
             response = Response()
             await read_feed(_request(), response, current_user_dict, mock_db, before=None, limit=30)
@@ -102,7 +102,7 @@ class TestFeedResponseCreate:
 class TestWriteFeedResponse:
     async def _call(self, mock_db, current_user_dict, message, outcome="accepted", after=None, body=None):
         with (
-            patch(f"{MODULE}.crud_feed_messages") as mock_crud,
+            patch(f"{MODULE}.crud_messages") as mock_crud,
             patch(f"{MODULE}.record_briefing_pick", new=AsyncMock(return_value=outcome)) as mock_pick,
             patch(f"{MODULE}.queue") as mock_queue,
         ):

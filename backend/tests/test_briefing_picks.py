@@ -1,8 +1,8 @@
 """Unit tests for core/briefing/picks.py — required proof (g): tap and typed picks are saved
-once and get a follow-up; a resolved briefing can't be re-picked; only today's briefing and
-only a shown option count."""
+once and get a follow-up; a resolved briefing can't be re-picked; only today's briefing (by its
+conversation's date) and only a shown option count."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -18,12 +18,16 @@ def _user() -> dict:
     return {"id": uuid7(), "timezone": "UTC"}
 
 
-def _briefing(briefing_date: date | None = None) -> dict:
+def _briefing(conversation_id=None) -> dict:
     return {
         "id": uuid7(),
-        "briefing_date": briefing_date or datetime.now(UTC).date(),
+        "conversation_id": conversation_id or uuid7(),
         "options": [{"id": "1", "label": "Deadline first"}, {"id": "2", "label": "Momentum first"}],
     }
+
+
+def _conv(briefing_date) -> dict:
+    return {"briefing_date": briefing_date}
 
 
 class TestRecordBriefingPick:
@@ -31,7 +35,11 @@ class TestRecordBriefingPick:
     async def test_tap_accepted_enqueues_one_follow_up(self):
         briefing = _briefing()
         queue = AsyncMock()
-        with patch(f"{MODULE}.resolve_feed_message", new=AsyncMock(return_value=True)) as mock_resolve:
+        with (
+            patch(f"{MODULE}.resolve_message", new=AsyncMock(return_value=True)) as mock_resolve,
+            patch(f"{MODULE}.crud_conversations") as mock_conv,
+        ):
+            mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             outcome = await picks.record_briefing_pick(
                 MagicMock(), _user(), briefing, option_id="2", text=None, channel="telegram", follow_up_queue=queue
             )
@@ -44,7 +52,11 @@ class TestRecordBriefingPick:
     @pytest.mark.asyncio
     async def test_already_answered_enqueues_nothing(self):
         queue = AsyncMock()
-        with patch(f"{MODULE}.resolve_feed_message", new=AsyncMock(return_value=False)):
+        with (
+            patch(f"{MODULE}.resolve_message", new=AsyncMock(return_value=False)),
+            patch(f"{MODULE}.crud_conversations") as mock_conv,
+        ):
+            mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             outcome = await picks.record_briefing_pick(
                 MagicMock(), _user(), _briefing(), option_id="1", text=None, channel="in_app", follow_up_queue=queue
             )
@@ -53,7 +65,11 @@ class TestRecordBriefingPick:
 
     @pytest.mark.asyncio
     async def test_option_not_shown_is_refused_without_writing(self):
-        with patch(f"{MODULE}.resolve_feed_message", new=AsyncMock()) as mock_resolve:
+        with (
+            patch(f"{MODULE}.resolve_message", new=AsyncMock()) as mock_resolve,
+            patch(f"{MODULE}.crud_conversations") as mock_conv,
+        ):
+            mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             outcome = await picks.record_briefing_pick(
                 MagicMock(), _user(), _briefing(), option_id="7", text=None, channel="in_app", follow_up_queue=None
             )
@@ -62,17 +78,37 @@ class TestRecordBriefingPick:
 
     @pytest.mark.asyncio
     async def test_yesterdays_briefing_is_refused(self):
-        old = _briefing(datetime.now(UTC).date() - timedelta(days=1))
-        with patch(f"{MODULE}.resolve_feed_message", new=AsyncMock()) as mock_resolve:
+        with (
+            patch(f"{MODULE}.resolve_message", new=AsyncMock()) as mock_resolve,
+            patch(f"{MODULE}.crud_conversations") as mock_conv,
+        ):
+            mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date() - timedelta(days=1)))
             outcome = await picks.record_briefing_pick(
-                MagicMock(), _user(), old, option_id="1", text=None, channel="in_app", follow_up_queue=None
+                MagicMock(), _user(), _briefing(), option_id="1", text=None, channel="in_app", follow_up_queue=None
+            )
+        assert outcome == "not_today"
+        mock_resolve.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_gone_conversation_is_refused(self):
+        with (
+            patch(f"{MODULE}.resolve_message", new=AsyncMock()) as mock_resolve,
+            patch(f"{MODULE}.crud_conversations") as mock_conv,
+        ):
+            mock_conv.get = AsyncMock(return_value=None)
+            outcome = await picks.record_briefing_pick(
+                MagicMock(), _user(), _briefing(), option_id="1", text=None, channel="in_app", follow_up_queue=None
             )
         assert outcome == "not_today"
         mock_resolve.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_free_text_needs_no_option(self):
-        with patch(f"{MODULE}.resolve_feed_message", new=AsyncMock(return_value=True)) as mock_resolve:
+        with (
+            patch(f"{MODULE}.resolve_message", new=AsyncMock(return_value=True)) as mock_resolve,
+            patch(f"{MODULE}.crud_conversations") as mock_conv,
+        ):
+            mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             outcome = await picks.record_briefing_pick(
                 MagicMock(), _user(), _briefing(), option_id=None, text="Gym first", channel="in_app",
                 follow_up_queue=None,
@@ -83,20 +119,21 @@ class TestRecordBriefingPick:
 
 class TestApplyTypedPick:
     @pytest.mark.asyncio
-    async def test_option_pick_keeps_the_users_words_and_stores_the_reply(self):
+    async def test_option_pick_keeps_the_users_words(self):
+        """The chat reply is the follow-up — the caller stores it; apply_typed_pick only records the
+        pick, so there is no separate follow-up write here anymore."""
         briefing = _briefing()
         with (
-            patch(f"{MODULE}.resolve_feed_message", new=AsyncMock(return_value=True)) as mock_resolve,
-            patch(f"{MODULE}.crud_feed_messages") as mock_crud,
+            patch(f"{MODULE}.resolve_message", new=AsyncMock(return_value=True)) as mock_resolve,
+            patch(f"{MODULE}.crud_conversations") as mock_conv,
         ):
-            mock_crud.create = AsyncMock()
+            mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             outcome = await picks.apply_typed_pick(
                 MagicMock(),
                 _user(),
                 briefing,
                 BriefingPickDraft(kind="option", option_id="1"),
                 user_text="let's do the deadline one",
-                reply_text="Good call — start with the intro.",
                 channel="telegram",
             )
         assert outcome == "accepted"
@@ -105,61 +142,48 @@ class TestApplyTypedPick:
             "text": "let's do the deadline one",
             "channel": "telegram",
         }
-        follow_up = mock_crud.create.call_args.kwargs["object"]
-        assert follow_up.content == "Good call — start with the intro."
-        assert follow_up.reply_to_id == briefing["id"]
-        assert follow_up.role == "assistant" and follow_up.type == "text"
 
     @pytest.mark.asyncio
     async def test_own_plan_stores_only_the_words(self):
         with (
-            patch(f"{MODULE}.resolve_feed_message", new=AsyncMock(return_value=True)) as mock_resolve,
-            patch(f"{MODULE}.crud_feed_messages") as mock_crud,
+            patch(f"{MODULE}.resolve_message", new=AsyncMock(return_value=True)) as mock_resolve,
+            patch(f"{MODULE}.crud_conversations") as mock_conv,
         ):
-            mock_crud.create = AsyncMock()
+            mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             await picks.apply_typed_pick(
                 MagicMock(), _user(), _briefing(), BriefingPickDraft(kind="own_plan"),
-                user_text="gym, then emails", reply_text="Nice.", channel="telegram",
+                user_text="gym, then emails", channel="telegram",
             )  # fmt: skip
         assert mock_resolve.call_args.kwargs["option_id"] is None
         assert mock_resolve.call_args.kwargs["text"] == "gym, then emails"
 
     @pytest.mark.asyncio
-    async def test_lost_race_stores_no_follow_up(self):
+    async def test_lost_race_returns_already_answered(self):
         with (
-            patch(f"{MODULE}.resolve_feed_message", new=AsyncMock(return_value=False)),
-            patch(f"{MODULE}.crud_feed_messages") as mock_crud,
+            patch(f"{MODULE}.resolve_message", new=AsyncMock(return_value=False)),
+            patch(f"{MODULE}.crud_conversations") as mock_conv,
         ):
-            mock_crud.create = AsyncMock()
+            mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             outcome = await picks.apply_typed_pick(
                 MagicMock(), _user(), _briefing(), BriefingPickDraft(kind="option", option_id="1"),
-                user_text="1", reply_text="Ok", channel="telegram",
+                user_text="1", channel="telegram",
             )  # fmt: skip
         assert outcome == "already_answered"
-        mock_crud.create.assert_not_called()
 
 
 class TestSaveFollowUp:
     @pytest.mark.asyncio
-    async def test_feed_row_and_chat_copy_in_one_transaction(self):
-        briefing = {"id": uuid7(), "user_id": uuid7(), "resolved_channel": "telegram"}
-        db = MagicMock()
-        db.commit = AsyncMock()
-        with (
-            patch(f"{MODULE}.crud_feed_messages") as mock_feed,
-            patch(f"{MODULE}.crud_conversation_messages") as mock_chat,
-        ):
-            mock_feed.create = AsyncMock()
-            mock_chat.create = AsyncMock()
-            await picks.save_follow_up(db, briefing, "Start now.")
+    async def test_writes_one_threaded_message_in_the_conversation(self):
+        briefing = {"id": uuid7(), "user_id": uuid7(), "conversation_id": uuid7(), "resolved_channel": "telegram"}
+        with patch(f"{MODULE}.crud_messages") as mock_crud:
+            mock_crud.create = AsyncMock()
+            await picks.save_follow_up(MagicMock(), briefing, "Start now.")
 
-        feed_kwargs = mock_feed.create.call_args.kwargs
-        chat_kwargs = mock_chat.create.call_args.kwargs
-        assert feed_kwargs["commit"] is False and chat_kwargs["commit"] is False
-        assert feed_kwargs["object"].reply_to_id == briefing["id"]
-        assert feed_kwargs["object"].channel == "telegram"
-        assert chat_kwargs["object"].role == "assistant" and chat_kwargs["object"].content == "Start now."
-        db.commit.assert_awaited_once()
+        obj = mock_crud.create.call_args.kwargs["object"]
+        assert obj.reply_to_id == briefing["id"]
+        assert obj.conversation_id == briefing["conversation_id"]
+        assert obj.channel == "telegram"
+        assert obj.role == "assistant" and obj.type == "text" and obj.content == "Start now."
 
 
 class TestParseBriefingCallback:

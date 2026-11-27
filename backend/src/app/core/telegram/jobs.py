@@ -9,14 +9,12 @@ from typing import Any
 import httpx
 from arq import Retry
 
-from ...crud.crud_feed_messages import crud_feed_messages
 from ...crud.crud_goals import crud_goals
 from ...crud.crud_messages import crud_messages
 from ...crud.crud_notion_block_sync import crud_notion_block_sync
 from ...crud.crud_telegram_link import crud_telegram_link
 from ...crud.crud_users import crud_users
-from ...schemas.feed_message import FeedMessageRead
-from ...schemas.message import MessageCreateInternal
+from ...schemas.message import MessageCreateInternal, MessageRead
 from ..briefing.context import option_label
 from ..briefing.picks import CALLBACK_PREFIX, apply_typed_pick, parse_briefing_callback, record_briefing_pick
 from ..chat.routing import on_user_sent, resolve_target_conversation
@@ -127,7 +125,6 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                         reply.briefing,
                         reply.briefing_pick,
                         user_text=text,
-                        reply_text=reply_text,
                         channel="telegram",
                     )
                 except Exception:
@@ -221,8 +218,8 @@ async def _handle_briefing_callback(user_id: str, callback_query_id: str, data: 
     user_uuid = uuid_pkg.UUID(user_id)
 
     async with local_session() as db:
-        briefing = await crud_feed_messages.get(
-            db=db, id=message_id, user_id=user_uuid, type="briefing", schema_to_select=FeedMessageRead
+        briefing = await crud_messages.get(
+            db=db, id=message_id, user_id=user_uuid, type="briefing", schema_to_select=MessageRead
         )
         user = await crud_users.get(db=db, id=user_uuid)
         if not briefing or not user:
@@ -235,7 +232,7 @@ async def _handle_briefing_callback(user_id: str, callback_query_id: str, data: 
         if outcome == "accepted":
             toast = f"Picked: {option_label(briefing, option_id)}"
         elif outcome == "already_answered":
-            current = await crud_feed_messages.get(db=db, id=message_id, schema_to_select=FeedMessageRead)
+            current = await crud_messages.get(db=db, id=message_id, schema_to_select=MessageRead)
             earlier = option_label(current, current["resolved_option_id"]) if current else None
             toast = f"You already picked: {earlier or 'your own plan'}"
         else:

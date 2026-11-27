@@ -1,6 +1,6 @@
 """One path for every briefing pick — a Telegram button, an in-app pill, or a typed reply.
 
-A pick is saved on the briefing row once (the PRD's "decision-history record", kept for
+A pick is saved on the briefing message once (the PRD's "decision-history record", kept for
 Phase 3 learning) and gets one short, focused follow-up. Nothing else changes: no task or goal
 is touched (decided 2026-10-07)."""
 
@@ -12,11 +12,12 @@ from typing import Any, Literal
 from arq import ArqRedis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...crud.crud_conversation_messages import crud_conversation_messages
-from ...crud.crud_feed_messages import crud_feed_messages
-from ...schemas.conversation_message import BriefingPickDraft, ConversationMessageCreate
-from ...schemas.feed_message import FeedChannel, FeedMessageCreateInternal
-from ..feed.resolution import resolve_feed_message
+from ...crud.crud_conversations import crud_conversations
+from ...crud.crud_messages import crud_messages
+from ...schemas.conversation import ConversationRead
+from ...schemas.conversation_message import BriefingPickDraft
+from ...schemas.message import MessageChannel, MessageCreateInternal
+from ..feed.resolution import resolve_message
 from ..logger import logging
 from .schedule import local_now_for
 
@@ -51,21 +52,24 @@ async def record_briefing_pick(
     *,
     option_id: str | None,
     text: str | None,
-    channel: FeedChannel,
+    channel: MessageChannel,
     follow_up_queue: ArqRedis | None,
 ) -> PickOutcome:
     """Only today's briefing can be answered (directions for a past day are stale), only with
     an option it actually showed, and only once. A tap passes `follow_up_queue` and gets its
-    follow-up from its own job; a typed pick passes None — its follow-up is the chat reply
-    (`apply_typed_pick`)."""
-    if briefing["briefing_date"] != local_now_for(user, datetime.now(UTC)).date():
+    follow-up from its own job; a typed pick passes None — its follow-up is the chat reply the
+    caller already stored."""
+    # "Today's" is the briefing's conversation date — the day's daily_briefing conversation
+    # carries briefing_date (the message itself no longer does).
+    conversation = await crud_conversations.get(
+        db=db, id=briefing["conversation_id"], schema_to_select=ConversationRead
+    )
+    if not conversation or conversation["briefing_date"] != local_now_for(user, datetime.now(UTC)).date():
         return "not_today"
     if option_id is not None and option_id not in {o["id"] for o in briefing["options"] or []}:
         return "invalid_option"
 
-    accepted = await resolve_feed_message(
-        db, briefing["id"], user["id"], option_id=option_id, text=text, channel=channel
-    )
+    accepted = await resolve_message(db, briefing["id"], user["id"], option_id=option_id, text=text, channel=channel)
     if not accepted:
         return "already_answered"
     if follow_up_queue is not None:
@@ -82,13 +86,12 @@ async def apply_typed_pick(
     pick: BriefingPickDraft,
     *,
     user_text: str,
-    reply_text: str,
-    channel: FeedChannel,
+    channel: MessageChannel,
 ) -> PickOutcome:
-    """A typed reply the chat step recognised as a pick: saved in the user's own words, and the
-    chat reply (already on its way to the user through the normal chat path) is stored as the
-    follow-up. The future in-app send-message endpoint calls exactly this after its own
-    `generate_conversation_reply`.
+    """A typed reply the chat step recognised as a pick: saved in the user's own words. The chat
+    reply is the follow-up — the caller already stored it as the conversation's next assistant
+    message (one unified store now), so there is no separate follow-up copy to write. The future
+    in-app send-message endpoint calls exactly this after its own `generate_conversation_reply`.
 
     Known edge: if a tap won the race (`already_answered`), the reply may refer to a different
     choice than the one stored. Rare and harmless; logged."""
@@ -103,42 +106,22 @@ async def apply_typed_pick(
     )
     if outcome != "accepted":
         logger.info(f"Typed briefing pick for user {user['id']} not saved: {outcome}.")
-        return outcome
-
-    await crud_feed_messages.create(
-        db=db,
-        object=FeedMessageCreateInternal(
-            user_id=user["id"],
-            role="assistant",
-            type="text",
-            channel=channel,
-            content=reply_text,
-            reply_to_id=briefing["id"],
-        ),
-    )
     return outcome
 
 
 async def save_follow_up(db: AsyncSession, briefing: Mapping[str, Any], text: str) -> None:
-    """The follow-up row (threaded to the briefing) plus its copy in `conversation_message`,
-    in one transaction — it's an ordinary chat turn the user just read, so the next chat reply
-    should see it in recent history."""
-    channel = briefing["resolved_channel"]
-    await crud_feed_messages.create(
+    """The tapped-pick follow-up: one assistant message threaded to the briefing, in the briefing's
+    conversation. Threaded (`reply_to_id`) so `send_briefing_follow_up`'s idempotency check finds
+    it; it's an ordinary chat turn the user just read, so the next chat reply sees it in history."""
+    await crud_messages.create(
         db=db,
-        object=FeedMessageCreateInternal(
+        object=MessageCreateInternal(
             user_id=briefing["user_id"],
+            conversation_id=briefing["conversation_id"],
             role="assistant",
             type="text",
-            channel=channel,
+            channel=briefing["resolved_channel"],
             content=text,
             reply_to_id=briefing["id"],
         ),
-        commit=False,
     )
-    await crud_conversation_messages.create(
-        db=db,
-        object=ConversationMessageCreate(user_id=briefing["user_id"], role="assistant", channel=channel, content=text),
-        commit=False,
-    )
-    await db.commit()

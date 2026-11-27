@@ -1,4 +1,4 @@
-"""Answering a feed message — once. Generic (no briefing knowledge) so Feature 1.11's
+"""Answering a message — once. Generic (no briefing knowledge) so Feature 1.11's
 interrupts can reuse it; callers check that the answer is valid for the message first."""
 
 import uuid as uuid_pkg
@@ -7,10 +7,10 @@ from datetime import UTC, datetime
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...models.feed_message import FeedMessage
+from ...models.message import Message
 
 
-async def resolve_feed_message(
+async def resolve_message(
     db: AsyncSession,
     message_id: uuid_pkg.UUID,
     user_id: uuid_pkg.UUID,
@@ -31,7 +31,7 @@ async def resolve_feed_message(
     db: AsyncSession
         The session to write with.
     message_id: uuid_pkg.UUID
-        The feed message being answered.
+        The message being answered.
     user_id: uuid_pkg.UUID
         Its owner.
     option_id: str | None
@@ -47,15 +47,15 @@ async def resolve_feed_message(
         Whether this call's answer was saved.
     """
     stmt = (
-        update(FeedMessage)
-        .where(FeedMessage.id == message_id, FeedMessage.user_id == user_id, FeedMessage.resolved_at.is_(None))
+        update(Message)
+        .where(Message.id == message_id, Message.user_id == user_id, Message.resolved_at.is_(None))
         .values(
             resolved_at=datetime.now(UTC),
             resolved_option_id=option_id,
             resolved_text=text,
             resolved_channel=channel,
         )
-        .returning(FeedMessage.id)
+        .returning(Message.id)
     )
     result = await db.execute(stmt)
     accepted = result.scalar_one_or_none() is not None
