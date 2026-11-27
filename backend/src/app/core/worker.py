@@ -37,6 +37,7 @@ from .notion.jobs import process_notion_content_updated, reconcile_notion_pages,
 from .setup import build_llm_service
 from .tasks.jobs import TASK_FIELD_GUESS_MAX_TRIES, guess_task_fields
 from .telegram.jobs import process_telegram_callback, process_telegram_message, send_telegram_message
+from .telegram.navigation import process_telegram_command
 
 
 async def on_startup(ctx: dict[str, Any]) -> None:
@@ -65,6 +66,7 @@ class WorkerSettings:
         # of max_tries, so this does not reopen the door to duplicate side effects.
         func(process_telegram_message, max_tries=5),
         func(process_telegram_callback, max_tries=5),
+        func(process_telegram_command, max_tries=3),
         # Chunked, potentially many parallel LLM calls per page — a generous timeout
         # relative to the other Notion jobs (see core/notion/initial_extraction.py).
         func(run_notion_initial_extraction, max_tries=3, timeout=1800),

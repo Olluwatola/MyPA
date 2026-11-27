@@ -354,3 +354,11 @@ class TestTypedBriefingPick:
     async def test_no_pick_means_no_save(self):
         mock_apply, _, _ = await self._message(ConversationReply(text="hi", briefing=_briefing_row()))
         mock_apply.assert_not_called()
+
+
+class TestNavCallbackRouting:
+    @pytest.mark.asyncio
+    async def test_chats_callback_routes_to_navigation(self):
+        with patch(f"{MODULE}.handle_nav_callback", new=AsyncMock()) as mock_nav:
+            await jobs.process_telegram_callback({"redis": AsyncMock()}, str(uuid7()), 42, "cq-1", "chats:page:0")
+        mock_nav.assert_awaited_once()

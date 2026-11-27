@@ -88,6 +88,12 @@ async def telegram_webhook(
         await queue.pool.enqueue_job("send_telegram_message", chat_id, NOT_LINKED_MESSAGE)  # type: ignore[union-attr]
         return Response(status_code=204)
 
+    if text in ("/chats", "/reset"):  # conversation navigation (B-13) — not a conversation turn
+        await queue.pool.enqueue_job(  # type: ignore[union-attr]
+            "process_telegram_command", str(link["user_id"]), chat_id, text
+        )
+        return Response(status_code=204)
+
     await queue.pool.enqueue_job(  # type: ignore[union-attr]
         "process_telegram_message", str(link["user_id"]), chat_id, text
     )

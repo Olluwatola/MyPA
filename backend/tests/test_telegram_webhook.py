@@ -217,3 +217,23 @@ class TestOrdinaryMessage:
 
         assert response.status_code == 204
         mock_queue.pool.enqueue_job.assert_called_once_with("process_telegram_message", str(user_id), 99, "hello there")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("command", ["/chats", "/reset"])
+    async def test_nav_commands_go_to_the_command_job(self, mock_db, command):
+        user_id = uuid7()
+        with (
+            patch(f"{MODULE}.settings.TELEGRAM_WEBHOOK_SECRET", SecretStr(SECRET)),
+            patch(f"{MODULE}.is_rate_limited", new=AsyncMock(return_value=False)),
+            patch(f"{MODULE}.crud_telegram_link") as mock_crud,
+            patch(f"{MODULE}.queue") as mock_queue,
+        ):
+            mock_crud.get = AsyncMock(return_value={"user_id": user_id})
+            mock_queue.pool.enqueue_job = AsyncMock()
+
+            response = await telegram_webhook(
+                update=_update(command, chat_id=99), db=mock_db, x_telegram_bot_api_secret_token=SECRET
+            )
+
+        assert response.status_code == 204
+        mock_queue.pool.enqueue_job.assert_called_once_with("process_telegram_command", str(user_id), 99, command)

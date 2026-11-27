@@ -31,7 +31,7 @@ from ...crud.crud_users import crud_users
 from ...models.user import User
 from ...schemas.feed_message import BriefingPayload, FeedOption
 from ...schemas.message import MessageCreateInternal, MessageRead
-from ..chat.routing import get_or_create_todays_conversation
+from ..chat.routing import get_or_create_todays_conversation, on_conversation_selected
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
 from ..llm.briefing import call_briefing_llm
@@ -172,6 +172,11 @@ async def _deliver_to_telegram(db: AsyncSession, redis: ArqRedis, user: Mapping[
     link = await crud_telegram_link.get(db=db, user_id=user["id"])
     if not link:
         return
+
+    # Proactive push lands in today's conversation — snap the Telegram head there so the user's
+    # reply routes to the briefing's conversation, not wherever they last messaged or were browsing.
+    await on_conversation_selected(db, link["id"], row["conversation_id"])
+    await db.commit()
 
     buttons = [
         [(f"{option['id']}. {option['label']}", briefing_callback_data(row["id"], option["id"]))]

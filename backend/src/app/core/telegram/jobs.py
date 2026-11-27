@@ -29,6 +29,7 @@ from ..notion.clarification import get_oldest_pending_clarification
 from ..notion.persistence import NotionPersistenceAction, persist_notion_block_outcome
 from ..utils import cache
 from .client import telegram_answer_callback_query, telegram_send_message
+from .navigation import NAV_PREFIX, handle_nav_callback
 
 logger = logging.getLogger(__name__)
 
@@ -251,6 +252,9 @@ async def process_telegram_callback(
     callback types without erroring."""
     if data.startswith(CALLBACK_PREFIX):
         await _handle_briefing_callback(user_id, callback_query_id, data, ctx["redis"])
+        return
+    if data.startswith(NAV_PREFIX):
+        await handle_nav_callback(ctx, user_id, chat_id, callback_query_id, data)
         return
 
     await telegram_answer_callback_query(callback_query_id)

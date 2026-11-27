@@ -272,18 +272,25 @@ class TestDeliverToTelegram:
         row_id = uuid7()
         return {
             "id": row_id,
+            "conversation_id": uuid7(),
             "content": "Your briefing",
             "options": [{"id": "1", "label": "Deadline first"}, {"id": "2", "label": "Momentum first"}],
         }
 
     @pytest.mark.asyncio
     async def test_linked_and_on_sends_with_buttons(self):
-        """(f)"""
+        """(f), plus the proactive snap: the Telegram head is set to the briefing's conversation."""
         row = self._row()
         redis = AsyncMock()
-        with patch(f"{MODULE}.crud_telegram_link") as mock_link:
-            mock_link.get = AsyncMock(return_value={"telegram_chat_id": 42})
-            await jobs._deliver_to_telegram(MagicMock(), redis, _due_user(), row)
+        db = MagicMock()
+        db.commit = AsyncMock()
+        with (
+            patch(f"{MODULE}.crud_telegram_link") as mock_link,
+            patch(f"{MODULE}.on_conversation_selected", new=AsyncMock()) as mock_snap,
+        ):
+            mock_link.get = AsyncMock(return_value={"id": uuid7(), "telegram_chat_id": 42})
+            await jobs._deliver_to_telegram(db, redis, _due_user(), row)
+        assert mock_snap.await_args.args[2] == row["conversation_id"]
         args = redis.enqueue_job.call_args.args
         assert args[:3] == ("send_telegram_message", 42, "Your briefing")
         buttons = args[3]["inline_keyboard"]
@@ -314,9 +321,14 @@ class TestDeliverToTelegram:
     async def test_no_options_means_no_keyboard(self):
         redis = AsyncMock()
         row = self._row() | {"options": None}
-        with patch(f"{MODULE}.crud_telegram_link") as mock_link:
-            mock_link.get = AsyncMock(return_value={"telegram_chat_id": 42})
-            await jobs._deliver_to_telegram(MagicMock(), redis, _due_user(), row)
+        db = MagicMock()
+        db.commit = AsyncMock()
+        with (
+            patch(f"{MODULE}.crud_telegram_link") as mock_link,
+            patch(f"{MODULE}.on_conversation_selected", new=AsyncMock()),
+        ):
+            mock_link.get = AsyncMock(return_value={"id": uuid7(), "telegram_chat_id": 42})
+            await jobs._deliver_to_telegram(db, redis, _due_user(), row)
         assert redis.enqueue_job.call_args.args[3] is None
 
 
