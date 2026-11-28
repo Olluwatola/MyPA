@@ -229,6 +229,19 @@ class GoalSettings(BaseSettings):
     TASK_GOAL_LINK_CONFIDENCE_THRESHOLD: float = 0.7
 
 
+class ChatAgentSettings(BaseSettings):
+    # Token budget for the verbatim recent chat history (the "tail") before older turns fold into
+    # the conversation's running summary. Driven by a char/4 estimate (core/llm/context.py), so
+    # it's approximate; one budget for all tiers for now (tier-aware sizing deferred).
+    CHAT_HISTORY_TOKEN_BUDGET: int = 1500
+    # A single message/memory larger than this has its middle summarized (head + tail kept verbatim).
+    CHAT_MAX_ITEM_TOKENS: int = 800
+    # Cap on learned preferences preloaded into the agent prompt.
+    CHAT_MAX_PREFERENCES: int = 10
+    # Upper bound on turns scanned per assembly (newest first).
+    CHAT_HISTORY_SCAN_LIMIT: int = 200
+
+
 class BriefingSettings(BaseSettings):
     # Morning briefing (Feature 1.10). "What changed" window: since the last briefing, at most
     # BRIEFING_MAX_LOOKBACK_DAYS back; the first briefing looks back BRIEFING_FIRST_LOOKBACK_HOURS.
@@ -317,6 +330,7 @@ class Settings(
     MemorySettings,
     TaskSettings,
     GoalSettings,
+    ChatAgentSettings,
     BriefingSettings,
     TokenEncryptionSettings,
     GoogleIntegrationSettings,

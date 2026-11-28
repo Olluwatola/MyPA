@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime
 from uuid import UUID
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, String, text
+from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Index, String, Text, text
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -50,3 +50,8 @@ class Conversation(Base, UUIDMixin, TimestampMixin):
     )
     # Set for daily_briefing (the local day it is the home of); None for user_started.
     briefing_date: Mapped[date | None] = mapped_column(Date, nullable=True, default=None)
+    # The running "summarize-the-middle" summary of turns older than the verbatim tail (1.10.7).
+    # `summary_through_seq` is the newest message `seq` already folded into it, so each assembly
+    # only summarizes the turns that have since dropped out of the tail window (incremental, bounded).
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    summary_through_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
