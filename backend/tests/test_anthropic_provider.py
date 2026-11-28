@@ -13,7 +13,13 @@ import pytest
 from fastapi import HTTPException
 
 from src.app.core.exceptions.http_exceptions import RateLimitException, UnauthorizedException
-from src.app.core.llm.provider import LlmMessage, LlmProviderCompletionRequest, LlmProviderResponseFormat
+from src.app.core.llm.provider import (
+    LlmMessage,
+    LlmProviderCompletionRequest,
+    LlmProviderResponseFormat,
+    ToolCall,
+    ToolDefinition,
+)
 from src.app.core.llm.providers.anthropic_provider import AnthropicLlmProvider
 
 SUCCESS_TEXT_BODY = {
@@ -25,6 +31,16 @@ SUCCESS_TEXT_BODY = {
 SUCCESS_TOOL_BODY = {
     "model": "claude-opus-5",
     "content": [{"type": "tool_use", "id": "abc", "name": "record_memory_extraction", "input": {"summary": "hi"}}],
+    "usage": {"input_tokens": 10, "output_tokens": 5},
+}
+
+AGENT_TOOL_USE_BODY = {
+    "model": "claude-opus-5",
+    "stop_reason": "tool_use",
+    "content": [
+        {"type": "text", "text": "Looking that up."},
+        {"type": "tool_use", "id": "toolu_1", "name": "search_tasks", "input": {"query": "groceries"}},
+    ],
     "usage": {"input_tokens": 10, "output_tokens": 5},
 }
 
@@ -101,6 +117,101 @@ class TestAnthropicLlmProviderRequestShape:
         body = mock_post.call_args.kwargs["json"]
         assert body["tools"] == [{"name": "record_memory_extraction", "input_schema": {"type": "object"}}]
         assert body["tool_choice"] == {"type": "tool", "name": "record_memory_extraction"}
+
+
+class TestAnthropicLlmProviderToolCalling:
+    @pytest.mark.asyncio
+    async def test_tool_definitions_serialized_and_choice_mapped(self):
+        provider = AnthropicLlmProvider(api_key="test-key", model="claude-opus-5")
+        request = LlmProviderCompletionRequest(
+            messages=[LlmMessage(role="user", content="Find my grocery task")],
+            tools=[
+                ToolDefinition(
+                    name="search_tasks",
+                    description="Search the user's tasks",
+                    parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+                )
+            ],
+            tool_choice="auto",
+        )
+
+        mock_post = AsyncMock(return_value=make_response(200, AGENT_TOOL_USE_BODY))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            await provider.complete(request)
+
+        body = mock_post.call_args.kwargs["json"]
+        assert body["tools"] == [
+            {
+                "name": "search_tasks",
+                "description": "Search the user's tasks",
+                "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}},
+            }
+        ]
+        assert body["tool_choice"] == {"type": "auto"}
+
+    @pytest.mark.asyncio
+    async def test_tool_use_response_parsed(self):
+        provider = AnthropicLlmProvider(api_key="test-key", model="claude-opus-5")
+        request = LlmProviderCompletionRequest(
+            messages=[LlmMessage(role="user", content="Find my grocery task")],
+            tools=[ToolDefinition(name="search_tasks", description="", parameters={"type": "object"})],
+        )
+
+        mock_post = AsyncMock(return_value=make_response(200, AGENT_TOOL_USE_BODY))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            result = await provider.complete(request)
+
+        assert result.stop_reason == "tool_use"
+        assert result.text == "Looking that up."
+        assert result.tool_calls == [ToolCall(id="toolu_1", name="search_tasks", arguments={"query": "groceries"})]
+
+    @pytest.mark.asyncio
+    async def test_tool_result_round_trip_message_shape(self):
+        """An assistant tool-call turn plus the tool-result turn convert to Anthropic's
+        content-block shape (tool_use block on an assistant message, tool_result block on
+        a user message)."""
+        provider = AnthropicLlmProvider(api_key="test-key", model="claude-opus-5")
+        request = LlmProviderCompletionRequest(
+            messages=[
+                LlmMessage(role="user", content="Find my grocery task"),
+                LlmMessage(
+                    role="assistant",
+                    content="Looking that up.",
+                    tool_calls=[ToolCall(id="toolu_1", name="search_tasks", arguments={"query": "groceries"})],
+                ),
+                LlmMessage(role="tool", tool_call_id="toolu_1", content="Found: Buy groceries"),
+            ],
+        )
+
+        mock_post = AsyncMock(return_value=make_response(200, SUCCESS_TEXT_BODY))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            result = await provider.complete(request)
+
+        assert result.text == "hello"
+        messages = mock_post.call_args.kwargs["json"]["messages"]
+        assert messages[1] == {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Looking that up."},
+                {"type": "tool_use", "id": "toolu_1", "name": "search_tasks", "input": {"query": "groceries"}},
+            ],
+        }
+        assert messages[2] == {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "Found: Buy groceries"}],
+        }
+
+    @pytest.mark.asyncio
+    async def test_plain_text_response_has_no_tool_calls(self):
+        provider = AnthropicLlmProvider(api_key="test-key", model="claude-opus-5")
+        request = LlmProviderCompletionRequest(messages=[LlmMessage(role="user", content="Hi")])
+
+        mock_post = AsyncMock(return_value=make_response(200, SUCCESS_TEXT_BODY))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            result = await provider.complete(request)
+
+        assert result.tool_calls is None
+        assert result.stop_reason == "end_turn"
 
 
 class TestAnthropicLlmProviderRetryBehavior:

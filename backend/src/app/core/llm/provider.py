@@ -10,12 +10,29 @@ from typing import Literal, Protocol
 from pydantic import BaseModel
 
 LlmTier = Literal["high", "medium", "low"]
-LlmRole = Literal["system", "user", "assistant"]
+LlmRole = Literal["system", "user", "assistant", "tool"]
+LlmToolChoice = Literal["auto", "any", "none"]
+LlmStopReason = Literal["end_turn", "tool_use"]
+
+
+class ToolCall(BaseModel):
+    id: str
+    name: str
+    arguments: dict
+
+
+class ToolDefinition(BaseModel):
+    name: str
+    description: str
+    parameters: dict  # the output of a Pydantic model's `model_json_schema()`
 
 
 class LlmMessage(BaseModel):
     role: LlmRole
-    content: str
+    content: str | None = None
+    # Set on an assistant turn that calls tools; `tool_call_id` set on a `tool`-role result turn.
+    tool_calls: list[ToolCall] | None = None
+    tool_call_id: str | None = None
 
 
 class LlmUsage(BaseModel):
@@ -32,6 +49,8 @@ class LlmProviderCompletionRequest(BaseModel):
     messages: list[LlmMessage]
     max_tokens: int | None = None
     response_format: LlmProviderResponseFormat | None = None
+    tools: list[ToolDefinition] | None = None
+    tool_choice: LlmToolChoice | None = None
 
 
 class LlmCompletionResult(BaseModel):
@@ -39,6 +58,8 @@ class LlmCompletionResult(BaseModel):
     model: str
     provider: str
     usage: LlmUsage
+    tool_calls: list[ToolCall] | None = None
+    stop_reason: LlmStopReason = "end_turn"
 
 
 class LlmProvider(Protocol):

@@ -12,6 +12,8 @@ from .provider import (
     LlmProviderCompletionRequest,
     LlmProviderResponseFormat,
     LlmTier,
+    LlmToolChoice,
+    ToolDefinition,
 )
 
 
@@ -25,10 +27,18 @@ class LlmService:
         messages: list[LlmMessage],
         max_tokens: int | None = None,
         response_format: LlmProviderResponseFormat | None = None,
+        tools: list[ToolDefinition] | None = None,
+        tool_choice: LlmToolChoice | None = None,
     ) -> LlmCompletionResult:
         provider = self._providers[tier]
         return await provider.complete(
-            LlmProviderCompletionRequest(messages=messages, max_tokens=max_tokens, response_format=response_format)
+            LlmProviderCompletionRequest(
+                messages=messages,
+                max_tokens=max_tokens,
+                response_format=response_format,
+                tools=tools,
+                tool_choice=tool_choice,
+            )
         )
 
 

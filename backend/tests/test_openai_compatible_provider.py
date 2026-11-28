@@ -9,12 +9,38 @@ import pytest
 from fastapi import HTTPException
 
 from src.app.core.exceptions.http_exceptions import UnauthorizedException, UnprocessableEntityException
-from src.app.core.llm.provider import LlmMessage, LlmProviderCompletionRequest, LlmProviderResponseFormat
+from src.app.core.llm.provider import (
+    LlmMessage,
+    LlmProviderCompletionRequest,
+    LlmProviderResponseFormat,
+    ToolCall,
+    ToolDefinition,
+)
 from src.app.core.llm.providers.openai_compatible_provider import OpenAiCompatibleLlmProvider
 
 SUCCESS_BODY = {
     "model": "gpt-5-mini",
     "choices": [{"message": {"content": "hello"}}],
+    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+}
+
+TOOL_CALL_BODY = {
+    "model": "qwen2.5",
+    "choices": [
+        {
+            "finish_reason": "tool_calls",
+            "message": {
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "search_tasks", "arguments": '{"query": "groceries"}'},
+                    }
+                ],
+            },
+        }
+    ],
     "usage": {"prompt_tokens": 10, "completion_tokens": 5},
 }
 
@@ -89,6 +115,110 @@ class TestOpenAiCompatibleLlmProviderRequestShape:
             "type": "json_schema",
             "json_schema": {"name": "record_memory_extraction", "schema": {"type": "object"}},
         }
+
+    @pytest.mark.asyncio
+    async def test_tool_definitions_serialized_and_choice_mapped(self):
+        provider = OpenAiCompatibleLlmProvider(
+            base_url="http://localhost:11434/v1", api_key="ollama", model="qwen2.5", provider_label="ollama"
+        )
+        request = LlmProviderCompletionRequest(
+            messages=[LlmMessage(role="user", content="Find my grocery task")],
+            tools=[
+                ToolDefinition(
+                    name="search_tasks",
+                    description="Search the user's tasks",
+                    parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+                )
+            ],
+            tool_choice="auto",
+        )
+
+        mock_post = AsyncMock(return_value=make_response(200, TOOL_CALL_BODY))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            await provider.complete(request)
+
+        body = mock_post.call_args.kwargs["json"]
+        assert body["tools"] == [
+            {
+                "type": "function",
+                "function": {
+                    "name": "search_tasks",
+                    "description": "Search the user's tasks",
+                    "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+                },
+            }
+        ]
+        assert body["tool_choice"] == "auto"
+
+    @pytest.mark.asyncio
+    async def test_tool_call_response_parsed(self):
+        provider = OpenAiCompatibleLlmProvider(
+            base_url="http://localhost:11434/v1", api_key="ollama", model="qwen2.5", provider_label="ollama"
+        )
+        request = LlmProviderCompletionRequest(
+            messages=[LlmMessage(role="user", content="Find my grocery task")],
+            tools=[ToolDefinition(name="search_tasks", description="", parameters={"type": "object"})],
+        )
+
+        mock_post = AsyncMock(return_value=make_response(200, TOOL_CALL_BODY))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            result = await provider.complete(request)
+
+        assert result.text == ""
+        assert result.stop_reason == "tool_use"
+        assert result.tool_calls == [ToolCall(id="call_1", name="search_tasks", arguments={"query": "groceries"})]
+
+    @pytest.mark.asyncio
+    async def test_tool_result_round_trip_message_shape(self):
+        """An assistant tool-call turn serializes `arguments` back to a JSON string under
+        `function`, and a tool-result turn becomes a `role: tool` message with its id."""
+        provider = OpenAiCompatibleLlmProvider(
+            base_url="http://localhost:11434/v1", api_key="ollama", model="qwen2.5", provider_label="ollama"
+        )
+        request = LlmProviderCompletionRequest(
+            messages=[
+                LlmMessage(role="user", content="Find my grocery task"),
+                LlmMessage(
+                    role="assistant",
+                    content=None,
+                    tool_calls=[ToolCall(id="call_1", name="search_tasks", arguments={"query": "groceries"})],
+                ),
+                LlmMessage(role="tool", tool_call_id="call_1", content="Found: Buy groceries"),
+            ],
+        )
+
+        mock_post = AsyncMock(return_value=make_response(200, SUCCESS_BODY))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            await provider.complete(request)
+
+        messages = mock_post.call_args.kwargs["json"]["messages"]
+        assert messages[1] == {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "search_tasks", "arguments": '{"query": "groceries"}'},
+                }
+            ],
+        }
+        assert messages[2] == {"role": "tool", "tool_call_id": "call_1", "content": "Found: Buy groceries"}
+
+    @pytest.mark.asyncio
+    async def test_plain_text_response_has_no_tool_calls(self):
+        provider = OpenAiCompatibleLlmProvider(
+            base_url="https://api.openai.com/v1", api_key="test-key", model="gpt-5-mini", provider_label="openai"
+        )
+        request = LlmProviderCompletionRequest(messages=[LlmMessage(role="user", content="Hi")])
+
+        mock_post = AsyncMock(return_value=make_response(200, SUCCESS_BODY))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            result = await provider.complete(request)
+
+        assert result.tool_calls is None
+        assert result.stop_reason == "end_turn"
+        assert "tools" not in mock_post.call_args.kwargs["json"]
 
     @pytest.mark.asyncio
     async def test_500_maps_to_bad_gateway(self):

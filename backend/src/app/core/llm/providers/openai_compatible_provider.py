@@ -1,8 +1,10 @@
 """One adapter covers OpenAI itself, Azure OpenAI, OpenRouter, or a local runner
 (Ollama/vLLM/LM Studio) — swapped purely via `base_url`/`api_key`/`model` at
 construction. Structured output maps to the native `response_format: {type:
-"json_schema", ...}` mechanism."""
+"json_schema", ...}` mechanism; tool calling maps to the native `tools` / `tool_calls`
+mechanism (qwen2.5 on Ollama supports it)."""
 
+import json
 from typing import Any
 
 import httpx
@@ -10,7 +12,9 @@ import httpx
 from ...exceptions.http_exceptions import UnprocessableEntityException
 from ...utils.http_retry import execute_with_retry
 from ..errors import raise_for_llm_status
-from ..provider import LlmCompletionResult, LlmProviderCompletionRequest, LlmUsage
+from ..provider import LlmCompletionResult, LlmMessage, LlmProviderCompletionRequest, LlmUsage, ToolCall
+
+_TOOL_CHOICE_MAP = {"auto": "auto", "any": "required", "none": "none"}
 
 
 class OpenAiCompatibleLlmProvider:
@@ -23,7 +27,7 @@ class OpenAiCompatibleLlmProvider:
     async def complete(self, request: LlmProviderCompletionRequest) -> LlmCompletionResult:
         body: dict[str, Any] = {
             "model": self._model,
-            "messages": [m.model_dump() for m in request.messages],
+            "messages": [self._to_openai_message(m) for m in request.messages],
         }
         if request.max_tokens is not None:
             body["max_tokens"] = request.max_tokens
@@ -32,6 +36,16 @@ class OpenAiCompatibleLlmProvider:
                 "type": "json_schema",
                 "json_schema": {"name": request.response_format.name, "schema": request.response_format.schema_},
             }
+        if request.tools:
+            body["tools"] = [
+                {
+                    "type": "function",
+                    "function": {"name": t.name, "description": t.description, "parameters": t.parameters},
+                }
+                for t in request.tools
+            ]
+            if request.tool_choice:
+                body["tool_choice"] = _TOOL_CHOICE_MAP[request.tool_choice]
 
         # One client for the whole retry sequence — a fresh AsyncClient (and a fresh TCP/
         # TLS handshake) per attempt would defeat the point of retrying quickly.
@@ -60,12 +74,46 @@ class OpenAiCompatibleLlmProvider:
                 f"{self._provider_label} response had no choices (e.g. a content-filtered response)"
             )
 
+        message = choices[0]["message"]
         return LlmCompletionResult(
-            text=choices[0]["message"]["content"] or "",
+            text=message.get("content") or "",
             model=data.get("model", self._model),
             provider=self._provider_label,
             usage=LlmUsage(
                 prompt_tokens=data["usage"]["prompt_tokens"],
                 completion_tokens=data["usage"]["completion_tokens"],
             ),
+            tool_calls=self._extract_tool_calls(message),
+            stop_reason="tool_use" if choices[0].get("finish_reason") == "tool_calls" else "end_turn",
         )
+
+    @staticmethod
+    def _to_openai_message(m: LlmMessage) -> dict[str, Any]:
+        if m.role == "tool":
+            return {"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content or ""}
+        if m.role == "assistant" and m.tool_calls:
+            return {
+                "role": "assistant",
+                "content": m.content,
+                "tool_calls": [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
+                    }
+                    for tc in m.tool_calls
+                ],
+            }
+        return {"role": m.role, "content": m.content or ""}
+
+    @staticmethod
+    def _extract_tool_calls(message: dict[str, Any]) -> list[ToolCall] | None:
+        calls = [
+            ToolCall(
+                id=tc["id"],
+                name=tc["function"]["name"],
+                arguments=json.loads(tc["function"]["arguments"] or "{}"),
+            )
+            for tc in message.get("tool_calls") or []
+        ]
+        return calls or None
