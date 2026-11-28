@@ -256,6 +256,8 @@ class TelegramSettings(BaseSettings):
     TELEGRAM_LINK_TOKEN_TTL_SECONDS: int = 900
     TELEGRAM_RATE_LIMIT_MAX_MESSAGES: int = 10
     TELEGRAM_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    # /chats conversation-navigation page size (B-13, decided 2026-11-19 as X=20, tunable).
+    TELEGRAM_NAV_PAGE_SIZE: int = 20
 
 
 class NotionSettings(BaseSettings):

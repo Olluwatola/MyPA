@@ -16,10 +16,11 @@ from ...crud.crud_telegram_link import crud_telegram_link
 from ...schemas.conversation import ConversationRead
 from ...schemas.message import MessageRead
 from ..chat.routing import on_conversation_selected, on_reset
+from ..config import settings
 from ..db.database import local_session
 from .client import build_inline_keyboard, telegram_answer_callback_query
 
-NAV_PAGE_SIZE = 20
+NAV_PAGE_SIZE = settings.TELEGRAM_NAV_PAGE_SIZE  # env TELEGRAM_NAV_PAGE_SIZE, default 20 (B-13)
 NAV_PREFIX = "chats:"
 RESET_MESSAGE = "Back to your active chat."
 NO_CONVERSATIONS_MESSAGE = "No conversations yet — say hello and I'll start one."
