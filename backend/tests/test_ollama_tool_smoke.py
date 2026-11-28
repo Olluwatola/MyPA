@@ -71,7 +71,7 @@ def _ollama_service() -> LlmService:
         model=SMOKE_MODEL,
         provider_label="ollama",
     )
-    return LlmService({"medium": provider})  # type: ignore[arg-type]  # only the medium tier is used here
+    return LlmService({"low": provider, "medium": provider, "high": provider})
 
 
 @pytest.mark.asyncio
@@ -98,3 +98,17 @@ async def test_live_ollama_agent_react_loop():
     handler.assert_awaited()
     assert any(name == "search_tasks" for name, _ in result.tool_calls)
     assert "2" in result.text
+
+
+@pytest.mark.asyncio
+async def test_live_ollama_intake_router_classifies():
+    """The structured intake classifier against a real model: a tool-worthy question routes to
+    the agent, a greeting routes to the one-shot reply."""
+    from src.app.core.llm.chat import classify_intake
+
+    with patch("src.app.core.llm.chat.service.llm_service", _ollama_service()):
+        agenty = await classify_intake("What are my open tasks and when are they due?")
+        simple = await classify_intake("hey, how's it going?")
+
+    assert agenty == "agent"
+    assert simple == "simple"

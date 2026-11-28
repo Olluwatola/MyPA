@@ -21,7 +21,7 @@ from ..chat.routing import on_user_sent, resolve_target_conversation
 from ..config import settings
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
-from ..llm.conversation import generate_conversation_reply
+from ..llm.chat import generate_chat_reply
 from ..llm.extraction import run_memory_extraction_pipeline
 from ..llm.notion_clarification_resolution import resolve_clarification_reply
 from ..logger import logging
@@ -114,7 +114,7 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                 logger.exception(f"Telegram message extraction failed for user {user_id}; continuing.")
                 # A broken extraction call must never prevent the user from getting an actual reply.
 
-            reply = await generate_conversation_reply(db, user_uuid, conversation_id)
+            reply = await generate_chat_reply(db, user_uuid, conversation_id)
             reply_text = reply.text
             if reply.briefing_pick is not None and reply.briefing is not None:
                 # A typed answer to today's briefing (decided 2026-10-07). The reply itself is

@@ -60,7 +60,7 @@ class TestProcessTelegramMessage:
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()) as mock_on_sent,
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()) as mock_extract,
             patch(
-                f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="a reply"))
+                f"{MODULE}.generate_chat_reply", new=AsyncMock(return_value=ConversationReply(text="a reply"))
             ) as mock_reply,
         ):
             mock_crud.create = AsyncMock()
@@ -112,7 +112,7 @@ class TestProcessTelegramMessage:
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(side_effect=Exception("boom"))),
             patch(
-                f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="a reply"))
+                f"{MODULE}.generate_chat_reply", new=AsyncMock(return_value=ConversationReply(text="a reply"))
             ) as mock_reply,
         ):
             mock_crud.create = AsyncMock()
@@ -318,7 +318,7 @@ class TestTypedBriefingPick:
             patch(f"{MODULE}.resolve_target_conversation", new=AsyncMock(return_value={"id": conversation_id})),
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()),
-            patch(f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=reply)),
+            patch(f"{MODULE}.generate_chat_reply", new=AsyncMock(return_value=reply)),
             patch(f"{MODULE}.apply_typed_pick", new=AsyncMock(side_effect=apply_side_effect)) as mock_apply,
         ):
             mock_conv.create = AsyncMock()
