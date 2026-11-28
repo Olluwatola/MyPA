@@ -1,0 +1,119 @@
+"""Unit tests for core/llm/agent.py: the ReAct loop dispatches tool calls to handlers,
+feeds observations (and handler errors) back, records the calls made, and falls back to a
+final no-tools call when the step budget is exhausted."""
+
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import pytest
+
+from src.app.core.llm.agent import Tool, run_agent
+from src.app.core.llm.provider import LlmCompletionResult, LlmMessage, LlmUsage, ToolCall, ToolDefinition
+
+MODULE = "src.app.core.llm.agent"
+
+
+def _tool(handler) -> Tool:
+    definition = ToolDefinition(name="search_tasks", description="d", parameters={"type": "object", "properties": {}})
+    return Tool(definition=definition, handler=handler)
+
+
+def _tool_use(calls: list[ToolCall]) -> LlmCompletionResult:
+    return LlmCompletionResult(
+        text="thinking",
+        model="m",
+        provider="p",
+        usage=LlmUsage(prompt_tokens=1, completion_tokens=1),
+        tool_calls=calls,
+        stop_reason="tool_use",
+    )
+
+
+def _final(text: str) -> LlmCompletionResult:
+    return LlmCompletionResult(text=text, model="m", provider="p", usage=LlmUsage(prompt_tokens=1, completion_tokens=1))
+
+
+def _service(side_effect) -> MagicMock:
+    svc = MagicMock()
+    svc.complete = AsyncMock(side_effect=side_effect)
+    return svc
+
+
+class TestRunAgent:
+    @pytest.mark.asyncio
+    async def test_tool_call_dispatched_and_observation_fed_back(self, mock_db):
+        user_id = uuid4()
+        handler = AsyncMock(return_value="found 3 tasks")
+        calls = [ToolCall(id="c1", name="search_tasks", arguments={"status": "open"})]
+        svc = _service([_tool_use(calls), _final("you have 3 tasks")])
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            msgs = [LlmMessage(role="user", content="how many tasks?")]
+            result = await run_agent(mock_db, user_id, msgs, [_tool(handler)])
+
+        assert result.text == "you have 3 tasks"
+        assert result.tool_calls == [("search_tasks", {"status": "open"})]
+        handler.assert_awaited_once_with(mock_db, user_id, {"status": "open"})
+
+        first_kwargs = svc.complete.call_args_list[0].kwargs
+        assert [t.name for t in first_kwargs["tools"]] == ["search_tasks"]
+        assert first_kwargs["tool_choice"] == "auto"
+
+        second_msgs = svc.complete.call_args_list[1].kwargs["messages"]
+        assert any(m.role == "assistant" and m.tool_calls for m in second_msgs)
+        assert any(m.role == "tool" and m.content == "found 3 tasks" for m in second_msgs)
+
+    @pytest.mark.asyncio
+    async def test_unknown_tool_feeds_error_without_calling_handler(self, mock_db):
+        handler = AsyncMock(return_value="unused")
+        calls = [ToolCall(id="c1", name="does_not_exist", arguments={})]
+        svc = _service([_tool_use(calls), _final("sorry, I can't")])
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            result = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="hi")], [_tool(handler)])
+
+        handler.assert_not_awaited()
+        assert result.text == "sorry, I can't"
+        second_msgs = svc.complete.call_args_list[1].kwargs["messages"]
+        assert any(m.role == "tool" and "unknown tool" in m.content for m in second_msgs)
+
+    @pytest.mark.asyncio
+    async def test_handler_error_is_fed_back_so_the_loop_recovers(self, mock_db):
+        handler = AsyncMock(side_effect=RuntimeError("boom"))
+        calls = [ToolCall(id="c1", name="search_tasks", arguments={})]
+        svc = _service([_tool_use(calls), _final("recovered")])
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            result = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="hi")], [_tool(handler)])
+
+        assert result.text == "recovered"
+        second_msgs = svc.complete.call_args_list[1].kwargs["messages"]
+        assert any(m.role == "tool" and "Error running 'search_tasks': boom" in m.content for m in second_msgs)
+
+    @pytest.mark.asyncio
+    async def test_step_budget_exhausted_falls_back_to_a_final_no_tools_call(self, mock_db):
+        handler = AsyncMock(return_value="obs")
+        calls = [ToolCall(id="c1", name="search_tasks", arguments={})]
+        svc = _service([_tool_use(calls), _final("final answer")])
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            result = await run_agent(
+                mock_db, uuid4(), [LlmMessage(role="user", content="hi")], [_tool(handler)], max_steps=1
+            )
+
+        assert result.steps == 1
+        assert result.text == "final answer"
+        handler.assert_awaited_once()
+        # The final recovery call must not offer tools, forcing a plain-text answer.
+        assert svc.complete.call_args_list[1].kwargs.get("tools") is None
+
+    @pytest.mark.asyncio
+    async def test_plain_text_answer_makes_no_tool_calls(self, mock_db):
+        svc = _service([_final("just chatting")])
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            result = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="hi")], [_tool(AsyncMock())])
+
+        assert result.text == "just chatting"
+        assert result.tool_calls == []
+        assert svc.complete.call_count == 1
