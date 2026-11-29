@@ -34,7 +34,7 @@ from ..chat.routing import get_or_create_todays_conversation, on_conversation_se
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
 from ..llm.briefing import call_briefing_llm
-from ..llm.briefing_follow_up import call_briefing_follow_up_llm
+from ..llm.chat import generate_chat_reply
 from ..logger import logging
 from ..notion.jobs import reconcile_notion_for_user
 from ..telegram.client import build_inline_keyboard
@@ -193,10 +193,43 @@ def fallback_follow_up(briefing: Mapping[str, Any]) -> str:
     return "Got it — I'll keep your plan in mind today."
 
 
+def tapped_direction_text(briefing: Mapping[str, Any]) -> str:
+    """The content a tapped briefing direction contributes as the user's turn (fold #8)."""
+    options = briefing["options"] or []
+    picked = next((o for o in options if o["id"] == briefing["resolved_option_id"]), None)
+    if picked:
+        detail = picked.get("detail")
+        return f"{picked['label']} — {detail}" if detail else picked["label"]
+    return briefing["resolved_text"] or "Let's go with my own plan for today."
+
+
+async def _record_tap_as_user_turn(db: Any, briefing: Mapping[str, Any]) -> None:
+    """Fold #8: a tapped direction becomes the user's turn so the chat agent replies to it the
+    same one path a typed reply takes. Threaded to the briefing and idempotent, so a job retry
+    never adds a second turn. Not extracted — it's MyPA's own direction, not the user's words."""
+    if await crud_messages.exists(db=db, reply_to_id=briefing["id"], role="user"):
+        return
+    await crud_messages.create(
+        db=db,
+        object=MessageCreateInternal(
+            user_id=briefing["user_id"],
+            conversation_id=briefing["conversation_id"],
+            role="user",
+            type="text",
+            channel=briefing["resolved_channel"],
+            content=tapped_direction_text(briefing),
+            reply_to_id=briefing["id"],
+        ),
+    )
+
+
 async def send_briefing_follow_up(ctx: dict[str, Any], message_id: str) -> None:
-    """After a TAPPED pick (the pick itself is already saved). Idempotent: stops if a follow-up
-    for this briefing exists. Sent back on Telegram when the pick came from there — not gated by
-    `briefing_telegram_enabled`, since the user just used Telegram.
+    """After a TAPPED pick (the pick itself is already saved). Fold #8 (1.10.7): the tapped
+    direction is recorded as the user's turn and the **chat agent** generates the follow-up — the
+    same one path a typed reply takes (the old standalone follow-up engine is gone). Idempotent:
+    stops if a follow-up for this briefing exists. Sent back on Telegram when the pick came from
+    there — not gated by `briefing_telegram_enabled`, since the user just used Telegram. On an
+    agent failure it retries, then falls back to a fixed reply so the user always gets one.
 
     Known gap: a crash between saving the follow-up and enqueueing the Telegram send means a
     retry finds the row and stops, so the Telegram copy is lost (the in-app copy exists). Rare,
@@ -209,14 +242,15 @@ async def send_briefing_follow_up(ctx: dict[str, Any], message_id: str) -> None:
         if await crud_messages.exists(db=db, reply_to_id=briefing["id"], role="assistant"):
             return
 
-        user = await crud_users.get(db=db, id=briefing["user_id"])
-        zone = user_zone(user["timezone"] if user else "UTC")
+        await _record_tap_as_user_turn(db, briefing)
+        markup = None
         try:
-            text = await call_briefing_follow_up_llm(briefing, zone, datetime.now(UTC))
+            reply = await generate_chat_reply(db, briefing["user_id"], briefing["conversation_id"])
+            text, markup = reply.text, reply.reply_markup
         except Exception as exc:
             if job_try < BRIEFING_FOLLOW_UP_MAX_TRIES:
                 raise Retry(defer=_retry_delay_seconds(job_try)) from exc
-            logger.exception(f"Briefing follow-up LLM call failed for {message_id}; sending the fixed reply.")
+            logger.exception(f"Briefing follow-up agent failed for {message_id}; sending the fixed reply.")
             text = fallback_follow_up(briefing)
 
         await save_follow_up(db, briefing, text)
@@ -224,4 +258,4 @@ async def send_briefing_follow_up(ctx: dict[str, Any], message_id: str) -> None:
         if briefing["resolved_channel"] == "telegram":
             link = await crud_telegram_link.get(db=db, user_id=briefing["user_id"])
             if link:
-                await ctx["redis"].enqueue_job("send_telegram_message", link["telegram_chat_id"], text)
+                await ctx["redis"].enqueue_job("send_telegram_message", link["telegram_chat_id"], text, markup)

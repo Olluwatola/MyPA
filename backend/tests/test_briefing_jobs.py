@@ -15,6 +15,7 @@ from sqlalchemy.dialects import postgresql
 from uuid6 import uuid7
 
 from src.app.core.briefing import jobs
+from src.app.core.llm.conversation import ConversationReply
 from src.app.schemas.briefing import BriefingDirectionDraft, BriefingDraft
 from src.app.schemas.message import BriefingPayload
 
@@ -336,11 +337,12 @@ def _resolved_briefing(channel: str = "telegram", option_id: str | None = "1") -
     return {
         "id": uuid7(),
         "user_id": uuid7(),
+        "conversation_id": uuid7(),
         "resolved_at": datetime.now(UTC),
         "resolved_option_id": option_id,
         "resolved_text": None,
         "resolved_channel": channel,
-        "options": [{"id": "1", "label": "Deadline first", "detail": "…"}],
+        "options": [{"id": "1", "label": "Deadline first", "detail": "ship the invoice"}],
         "payload": {"calendar": []},
     }
 
@@ -353,9 +355,10 @@ class _FollowUpRun:
         self.patches = {
             "local_session": patch(f"{MODULE}.local_session", new=fake_local_session(self.db)),
             "feed": patch(f"{MODULE}.crud_messages"),
-            "users": patch(f"{MODULE}.crud_users"),
             "link": patch(f"{MODULE}.crud_telegram_link"),
-            "llm": patch(f"{MODULE}.call_briefing_follow_up_llm", new=AsyncMock(return_value="Start the intro now.")),
+            "agent": patch(
+                f"{MODULE}.generate_chat_reply", new=AsyncMock(return_value=ConversationReply(text="Start the intro now.")),  # noqa: E501
+            ),
             "save": patch(f"{MODULE}.save_follow_up", new=AsyncMock()),
         }
 
@@ -363,7 +366,7 @@ class _FollowUpRun:
         m = {name: p.__enter__() for name, p in self.patches.items()}
         m["feed"].get = AsyncMock(return_value=self.briefing)
         m["feed"].exists = AsyncMock(return_value=self.exists)
-        m["users"].get = AsyncMock(return_value={"timezone": "UTC"})
+        m["feed"].create = AsyncMock()
         m["link"].get = AsyncMock(return_value={"telegram_chat_id": 42})
         return m
 
@@ -374,14 +377,20 @@ class _FollowUpRun:
 
 class TestSendBriefingFollowUp:
     @pytest.mark.asyncio
-    async def test_saves_and_sends_on_telegram(self):
+    async def test_records_the_tap_as_a_user_turn_then_saves_and_sends(self):
         briefing = _resolved_briefing("telegram")
         redis = AsyncMock()
         with _FollowUpRun(briefing) as m:
             await jobs.send_briefing_follow_up({"redis": redis, "job_try": 1}, str(briefing["id"]))
+        # the tapped direction became the user's turn (threaded to the briefing, not extracted)
+        user_turn = m["feed"].create.call_args.kwargs["object"]
+        assert user_turn.role == "user" and user_turn.reply_to_id == briefing["id"]
+        assert user_turn.content == "Deadline first — ship the invoice"
+        agent_args = m["agent"].await_args.args
+        assert agent_args[1] == briefing["user_id"] and agent_args[2] == briefing["conversation_id"]
         m["save"].assert_awaited_once()
         assert m["save"].call_args.args[2] == "Start the intro now."
-        redis.enqueue_job.assert_awaited_once_with("send_telegram_message", 42, "Start the intro now.")
+        redis.enqueue_job.assert_awaited_once_with("send_telegram_message", 42, "Start the intro now.", None)
 
     @pytest.mark.asyncio
     async def test_in_app_pick_is_not_sent_to_telegram(self):
@@ -397,7 +406,7 @@ class TestSendBriefingFollowUp:
         briefing = _resolved_briefing()
         with _FollowUpRun(briefing, exists=True) as m:
             await jobs.send_briefing_follow_up({"redis": AsyncMock(), "job_try": 1}, str(briefing["id"]))
-        m["llm"].assert_not_awaited()
+        m["agent"].assert_not_awaited()
         m["save"].assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -408,10 +417,10 @@ class TestSendBriefingFollowUp:
         m["save"].assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_llm_failure_retries_before_the_last_try(self):
+    async def test_agent_failure_retries_before_the_last_try(self):
         briefing = _resolved_briefing()
         with _FollowUpRun(briefing) as m:
-            m["llm"].side_effect = RuntimeError("no key")
+            m["agent"].side_effect = RuntimeError("no key")
             with pytest.raises(Retry):
                 await jobs.send_briefing_follow_up({"redis": AsyncMock(), "job_try": 1}, str(briefing["id"]))
         m["save"].assert_not_awaited()
@@ -422,7 +431,7 @@ class TestSendBriefingFollowUp:
         briefing = _resolved_briefing()
         redis = AsyncMock()
         with _FollowUpRun(briefing) as m:
-            m["llm"].side_effect = RuntimeError("no key")
+            m["agent"].side_effect = RuntimeError("no key")
             await jobs.send_briefing_follow_up(
                 {"redis": redis, "job_try": jobs.BRIEFING_FOLLOW_UP_MAX_TRIES}, str(briefing["id"])
             )
