@@ -105,6 +105,28 @@ async def _read_calendar(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -
     return "\n".join(f"- {parse_calendar_event(e)}" for e in events)
 
 
+SIMULATE_DEFAULT_HOURS = 1
+
+
+async def _simulate_schedule(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
+    """World-modelling: simulate putting something into a proposed time slot before suggesting it
+    (plan §5, "simulate before suggest"). Reads the calendar for that exact window and reports
+    whether it is free or what it would clash with, so the agent offers the lowest-risk option."""
+    connection = await crud_integration_connections.get(
+        db=db, user_id=user_id, type="calendar", provider="google", revoked_at=None
+    )
+    start = _parse_dt(args.get("start"), datetime.now(UTC))
+    end = _parse_dt(args.get("end"), start + timedelta(hours=SIMULATE_DEFAULT_HOURS))
+    if not connection:
+        return "No calendar is connected, so I can't check for conflicts — say so if you suggest a time."
+    access_token = await get_valid_access_token(db, connection)
+    events = await calendar_list_events(access_token, start, end)
+    if not events:
+        return f"That slot ({start.isoformat()} to {end.isoformat()}) is free — no calendar conflicts."
+    conflicts = "; ".join(parse_calendar_event(e) for e in events)
+    return f"That slot conflicts with: {conflicts}. Pick another time or weigh the trade-off before suggesting it."
+
+
 # ---------------- write tools (confirm-gated; plan §7-write) ----------------
 # Each wraps the same CRUD the REST handlers use — no new persistence — and is scoped by
 # `user_id`. Items are addressed by a title substring (the model has already seen titles via
@@ -286,6 +308,24 @@ READ_TOOLS: list[Tool] = [
             },
         ),
         handler=_read_calendar,
+    ),
+    Tool(
+        definition=ToolDefinition(
+            name="simulate_schedule",
+            description=(
+                "Before suggesting a specific time for something, simulate it: check whether a proposed "
+                "time slot is free or what it would clash with on the user's calendar."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "start": {"type": "string", "description": "ISO date/datetime of the proposed slot's start."},
+                    "end": {"type": "string", "description": "ISO date/datetime; default one hour after start."},
+                },
+                "required": ["start"],
+            },
+        ),
+        handler=_simulate_schedule,
     ),
 ]
 

@@ -48,6 +48,9 @@ AGENT_SYSTEM_PROMPT = (
     "you did not get confirmation for. "
     "When choices conflict, prioritise in this order: the user's safety and their explicit permissions first, "
     "then the task they actually asked for, then the quality of the result, then speed and cost. "
+    "Before you suggest a specific time, or a change to the user's schedule or priorities, simulate it first — "
+    "check for calendar conflicts with simulate_schedule and weigh it against their goals — and offer the "
+    "lowest-risk option, noting the trade-off. "
     "Keep replies conversational and concise, and weigh the user's open goals when they ask what to focus on."
 )
 

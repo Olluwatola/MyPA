@@ -19,6 +19,7 @@ from src.app.core.llm.agent_tools import (
     _read_calendar,
     _search_memory,
     _search_tasks,
+    _simulate_schedule,
     _update_goal_status,
 )
 
@@ -98,6 +99,35 @@ class TestReadCalendar:
         ):
             out = await _read_calendar(mock_db, uuid4(), {"start": "2026-12-01", "end": "2026-12-02"})
         assert out == "- Standup at 9am"
+
+
+class TestSimulateSchedule:
+    @pytest.mark.asyncio
+    async def test_free_slot(self, mock_db):
+        with (
+            patch(f"{MODULE}.crud_integration_connections.get", new=AsyncMock(return_value={"id": uuid4()})),
+            patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="tok")),
+            patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=[])),
+        ):
+            out = await _simulate_schedule(mock_db, uuid4(), {"start": "2026-12-01T15:00:00+00:00"})
+        assert "is free" in out
+
+    @pytest.mark.asyncio
+    async def test_conflicting_slot(self, mock_db):
+        with (
+            patch(f"{MODULE}.crud_integration_connections.get", new=AsyncMock(return_value={"id": uuid4()})),
+            patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="tok")),
+            patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=[{"summary": "Standup"}])),
+            patch(f"{MODULE}.parse_calendar_event", return_value="Standup at 3pm"),
+        ):
+            out = await _simulate_schedule(mock_db, uuid4(), {"start": "2026-12-01T15:00:00+00:00"})
+        assert "conflicts with: Standup at 3pm" in out
+
+    @pytest.mark.asyncio
+    async def test_no_calendar_still_lets_the_agent_suggest(self, mock_db):
+        with patch(f"{MODULE}.crud_integration_connections.get", new=AsyncMock(return_value=None)):
+            out = await _simulate_schedule(mock_db, uuid4(), {"start": "2026-12-01T15:00:00+00:00"})
+        assert "No calendar is connected" in out
 
 
 class TestCreateTask:
