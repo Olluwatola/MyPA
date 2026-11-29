@@ -71,9 +71,3 @@ class NotionChunkExtractionResult(BaseModel):
     like `run_memory_extraction_pipeline`'s existing below-threshold-drop behavior."""
 
     items: list[NotionChunkExtractedItem] = Field(default_factory=list)
-
-
-# -------------- clarification resolution (Telegram reply/tap) --------------
-class NotionClarificationResolution(BaseModel):
-    matched_existing_goal_id: uuid_pkg.UUID | None = None
-    new_item: NotionExtractedItem | None = None

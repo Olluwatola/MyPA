@@ -311,7 +311,6 @@ class NotionSettings(BaseSettings):
     # "Insufficient context" resolution against existing goals (edit path only).
     NOTION_GOAL_RESOLUTION_SIMILARITY_THRESHOLD: float = 0.80
     NOTION_GOAL_RESOLUTION_MARGIN: float = 0.05
-    NOTION_CLARIFICATION_CANDIDATE_GOAL_LIMIT: int = 5
 
 
 class Settings(
