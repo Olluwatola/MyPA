@@ -109,7 +109,7 @@ async def run_morning_briefing(ctx: dict[str, Any], user_id: str, local_date: st
     async with local_session() as db:
         inputs = await gather_briefing_inputs(db, user, datetime.now(UTC))
         try:
-            draft = None if is_empty_day(inputs) else await call_briefing_llm(inputs)
+            draft = None if is_empty_day(inputs) else await call_briefing_llm(user_uuid, inputs)
         except Exception as exc:
             logger.exception(f"Briefing LLM call failed for user {user_id} (try {job_try}).")
             raise Retry(defer=_retry_delay_seconds(job_try)) from exc

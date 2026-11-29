@@ -10,7 +10,7 @@ reset), and watch renewal (incl. one connection's failure not blocking the other
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import ANY, AsyncMock, call, patch
 
 import pytest
 from arq import Retry
@@ -480,7 +480,7 @@ class TestRunOnboardingIngestion:
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(uuid7()))
 
         assert mock_pipeline.call_count == 2
-        mock_synthesis.assert_called_once_with([("email", "s1")])
+        mock_synthesis.assert_called_once_with(ANY, [("email", "s1")])  # ANY = user_id
         mock_write_result.assert_called_once()
         update_object = mock_write_result.call_args.args[2]
         assert update_object["onboarding_status"] == "ready"
@@ -529,7 +529,7 @@ class TestRunOnboardingIngestion:
 
         mock_pipeline.assert_called_once()
         mock_memory_records_crud.get.assert_called_once_with(db=mock_db, id=recovered_memory_record_id)
-        mock_synthesis.assert_called_once_with([("email", "recovered s1"), ("email", "s2")])
+        mock_synthesis.assert_called_once_with(ANY, [("email", "recovered s1"), ("email", "s2")])  # ANY = user_id
 
     @pytest.mark.asyncio
     async def test_retry_recovers_summaries_for_previously_synced_items(self, mock_db):
@@ -589,11 +589,12 @@ class TestRunOnboardingIngestion:
         # But synthesis sees all three: the two recovered from the prior attempt's synced
         # rows, plus the one freshly processed now.
         mock_synthesis.assert_called_once_with(
+            ANY,  # user_id
             [
                 ("email", "prior-attempt email summary"),
                 ("email", "fresh m2 summary"),
                 ("calendar", "prior-attempt calendar summary"),
-            ]
+            ],
         )
 
     @pytest.mark.asyncio

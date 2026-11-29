@@ -23,6 +23,7 @@ JOB_MODULE = "src.app.core.tasks.jobs"
 def _task(**overrides) -> dict:
     return {
         "id": uuid7(),
+        "user_id": uuid7(),
         "title": "Prepare board deck",
         "description": None,
         "due_date": None,
@@ -44,7 +45,7 @@ class TestCallTaskFieldGuessLlm:
             )
         )
         with patch.object(llm_service_module, "llm_service", fake_service):
-            result = await call_task_field_guess_llm("Prepare board deck", None, None, ["effort_level"])
+            result = await call_task_field_guess_llm(uuid7(), "Prepare board deck", None, None, ["effort_level"])
 
         assert result == TaskFieldGuess(effort_level="deep_focus")
         kwargs = fake_service.complete.call_args.kwargs
@@ -82,7 +83,7 @@ class TestGuessTaskFields:
     @pytest.mark.asyncio
     async def test_field_flagged_since_create_is_not_requested(self):
         _, mock_llm = await self._run(_task(urgency_manually_set=True), guess=TaskFieldGuess(effort_level="passive"))
-        assert mock_llm.call_args.args[3] == ["effort_level"]
+        assert mock_llm.call_args.args[4] == ["effort_level"]  # (user_id, title, description, due_date, fields)
 
     @pytest.mark.asyncio
     async def test_all_fields_flagged_means_no_llm_call(self):

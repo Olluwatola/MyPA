@@ -103,7 +103,7 @@ INTAKE_RESPONSE_FORMAT = LlmProviderResponseFormat(name="intake_route", schema_=
 PLAN_RESPONSE_FORMAT = LlmProviderResponseFormat(name="agent_plan", schema_=AgentPlan.model_json_schema())
 
 
-async def classify_intake(latest_user_text: str) -> IntakeKind:
+async def classify_intake(latest_user_text: str, user_id: uuid_pkg.UUID) -> IntakeKind:
     """One cheap low-tier structured call. Unsure maps to 'agent'/'plan' (the model is told so, and
     a validation failure after retries would propagate — the same hard-fail contract as the rest of
     the structured paths)."""
@@ -117,11 +117,13 @@ async def classify_intake(latest_user_text: str) -> IntakeKind:
         ],
         response_format=INTAKE_RESPONSE_FORMAT,
         validate=IntakeRoute.model_validate_json,
+        user_id=user_id,
+        call_type="conversation",
     )
     return draft.route
 
 
-async def plan_steps(context_messages: list[LlmMessage]) -> list[str]:
+async def plan_steps(context_messages: list[LlmMessage], user_id: uuid_pkg.UUID) -> list[str]:
     """Plan-and-execute (spec §3): one high-tier structured call that turns a multi-step request
     into an ordered step list, grounded in the same assembled context the agent will run with.
     Returns [] if the model plans nothing. Replanning is left to the ReAct loop, which re-reasons
@@ -133,6 +135,8 @@ async def plan_steps(context_messages: list[LlmMessage]) -> list[str]:
         messages=[*context_messages, LlmMessage(role="system", content=PLAN_SYSTEM_PROMPT)],
         response_format=PLAN_RESPONSE_FORMAT,
         validate=AgentPlan.model_validate_json,
+        user_id=user_id,
+        call_type="agent",
     )
     return [step.strip() for step in draft.steps if step.strip()]
 
@@ -157,7 +161,7 @@ async def generate_chat_reply(
     awaiting_pick = briefing is not None and briefing["resolved_at"] is None and bool(briefing["options"])
 
     latest = await _latest_user_text(db, user_id, conversation_id)
-    route = "simple" if awaiting_pick or latest is None else await classify_intake(latest)
+    route = "simple" if awaiting_pick or latest is None else await classify_intake(latest, user_id)
     if route == "simple":
         return await generate_conversation_reply(db, user_id, conversation_id)
 
@@ -324,7 +328,7 @@ async def _run_agent_reply(
 
     max_steps = DEFAULT_MAX_STEPS
     if plan:
-        steps = await plan_steps(messages)
+        steps = await plan_steps(messages, user_id)
         if len(steps) > 1:  # a single "step" isn't a plan — just run it
             plan_text = "\n".join(f"{i}. {step}" for i, step in enumerate(steps, start=1))
             messages.append(

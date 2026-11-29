@@ -11,6 +11,7 @@ a deliberate line, not an oversight) — a chunk just returns zero or more confi
 scored items, tagged with which block they came from.
 """
 
+import uuid as uuid_pkg
 from typing import Any
 
 from ...schemas.notion_classification import NotionChunkExtractionResult
@@ -41,7 +42,7 @@ def _format_in_scope_blocks(chunk_blocks: list[NotionBlock]) -> str:
 
 
 async def extract_chunk(
-    full_page_text: str, chunk_blocks: list[NotionBlock], open_goals: list[dict[str, Any]]
+    user_id: uuid_pkg.UUID, full_page_text: str, chunk_blocks: list[NotionBlock], open_goals: list[dict[str, Any]]
 ) -> NotionChunkExtractionResult:
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     content = (
@@ -55,4 +56,6 @@ async def extract_chunk(
         messages=[LlmMessage(role="system", content=SYSTEM_PROMPT), LlmMessage(role="user", content=content)],
         response_format=CHUNK_RESPONSE_FORMAT,
         validate=NotionChunkExtractionResult.model_validate_json,
+        user_id=user_id,
+        call_type="notion_initial_extraction",
     )

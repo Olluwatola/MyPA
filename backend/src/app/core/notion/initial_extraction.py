@@ -87,7 +87,7 @@ async def run_initial_extraction(db: AsyncSession, user_id: uuid_pkg.UUID, acces
     open_goals = await load_open_goals(db, user_id)
 
     results = await asyncio.gather(
-        *(extract_chunk(full_page_text, chunk, open_goals) for chunk in chunks), return_exceptions=True
+        *(extract_chunk(user_id, full_page_text, chunk, open_goals) for chunk in chunks), return_exceptions=True
     )
 
     all_items: list[NotionChunkExtractedItem] = []

@@ -48,16 +48,18 @@ CLAMP_SYSTEM_PROMPT = (
 )
 
 
-async def _complete_text(system_prompt: str, content: str) -> str:
+async def _complete_text(system_prompt: str, content: str, user_id: uuid_pkg.UUID) -> str:
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     result = await service.llm_service.complete(
         tier="low",
         messages=[LlmMessage(role="system", content=system_prompt), LlmMessage(role="user", content=content)],
+        user_id=user_id,
+        call_type="conversation",  # context summaries serve the conversational reply
     )
     return result.text.strip()
 
 
-async def clamp_item(text: str) -> str:
+async def clamp_item(text: str, user_id: uuid_pkg.UUID) -> str:
     """An oversized single item (a long message or memory): keep its head and tail verbatim and
     replace the middle with a short summary (plan §4, N-52 extended from extraction to chat).
     Items within budget pass through untouched."""
@@ -65,7 +67,7 @@ async def clamp_item(text: str) -> str:
         return text
     keep = settings.CHAT_MAX_ITEM_TOKENS * 4 * 2 // 5  # chars kept verbatim at each of head and tail
     head, tail = text[:keep], text[-keep:]
-    summary = await _complete_text(CLAMP_SYSTEM_PROMPT, text[keep:-keep])
+    summary = await _complete_text(CLAMP_SYSTEM_PROMPT, text[keep:-keep], user_id)
     return f"{head}\n…[{summary}]…\n{tail}"
 
 
@@ -106,7 +108,7 @@ async def assemble_history(
     to_fold = [t for t in turns if watermark < t["seq"] < tail_start_seq]
     summary = conversation.get("summary")
     if to_fold:
-        summary = await _fold(summary, to_fold)
+        summary = await _fold(summary, to_fold, user_id)
         await crud_conversations.update(
             db=db,
             object={"summary": summary, "summary_through_seq": to_fold[-1]["seq"]},
@@ -115,10 +117,10 @@ async def assemble_history(
     return AssembledHistory(summary=summary, tail=tail)
 
 
-async def _fold(existing_summary: str | None, turns: list[dict[str, Any]]) -> str:
+async def _fold(existing_summary: str | None, turns: list[dict[str, Any]], user_id: uuid_pkg.UUID) -> str:
     rendered = "\n".join(f"{t['role']}: {t['content']}" for t in turns)
     prior = f"Existing summary:\n{existing_summary}\n\n" if existing_summary else ""
-    return await _complete_text(SUMMARY_SYSTEM_PROMPT, f"{prior}New older turns:\n{rendered}")
+    return await _complete_text(SUMMARY_SYSTEM_PROMPT, f"{prior}New older turns:\n{rendered}", user_id)
 
 
 async def load_preferences(db: AsyncSession, user_id: uuid_pkg.UUID) -> list[str]:

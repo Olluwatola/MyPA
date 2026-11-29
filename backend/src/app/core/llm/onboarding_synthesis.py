@@ -14,6 +14,8 @@ truncation/pagination — an unusually large 14-day backlog could push the call 
 provider's context window. No PRD/decisions-log guidance exists on this yet.
 """
 
+import uuid as uuid_pkg
+
 from ...schemas.goal import GoalSynthesisResult
 from . import service
 from .provider import LlmMessage, LlmProviderResponseFormat
@@ -34,7 +36,9 @@ SYNTHESIS_RESPONSE_FORMAT = LlmProviderResponseFormat(
 )
 
 
-async def call_goal_synthesis_llm(summaries: list[tuple[str, str]]) -> GoalSynthesisResult:
+async def call_goal_synthesis_llm(
+    user_id: uuid_pkg.UUID, summaries: list[tuple[str, str]]
+) -> GoalSynthesisResult:
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     content = "\n".join(f"[{source}] {summary}" for source, summary in summaries)
     return await run_with_validation_retry(
@@ -43,4 +47,6 @@ async def call_goal_synthesis_llm(summaries: list[tuple[str, str]]) -> GoalSynth
         messages=[LlmMessage(role="system", content=SYSTEM_PROMPT), LlmMessage(role="user", content=content)],
         response_format=SYNTHESIS_RESPONSE_FORMAT,
         validate=GoalSynthesisResult.model_validate_json,
+        user_id=user_id,
+        call_type="onboarding_synthesis",
     )

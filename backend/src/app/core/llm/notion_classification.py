@@ -16,6 +16,7 @@ Task/Goal creation.
 """
 
 import json
+import uuid as uuid_pkg
 from typing import Any
 
 from ...schemas.notion_classification import NotionAnchoredClassificationResult, NotionFreshClassificationResult
@@ -79,7 +80,7 @@ def open_goals_prompt(open_goals: list[dict[str, Any]]) -> str:
 
 
 async def classify_fresh_block(
-    full_page_text: str, target_block: NotionBlock, open_goals: list[dict[str, Any]]
+    user_id: uuid_pkg.UUID, full_page_text: str, target_block: NotionBlock, open_goals: list[dict[str, Any]]
 ) -> NotionFreshClassificationResult:
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     return await run_with_validation_retry(
@@ -93,10 +94,13 @@ async def classify_fresh_block(
         ],
         response_format=FRESH_RESPONSE_FORMAT,
         validate=NotionFreshClassificationResult.model_validate_json,
+        user_id=user_id,
+        call_type="notion_classification",
     )
 
 
 async def reclassify_anchored_block(
+    user_id: uuid_pkg.UUID,
     full_page_text: str,
     target_block: NotionBlock,
     existing_items: list[dict[str, Any]],
@@ -118,4 +122,6 @@ async def reclassify_anchored_block(
         ],
         response_format=ANCHORED_RESPONSE_FORMAT,
         validate=NotionAnchoredClassificationResult.model_validate_json,
+        user_id=user_id,
+        call_type="notion_classification",
     )

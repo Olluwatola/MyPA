@@ -25,6 +25,7 @@ JOB_MODULE = "src.app.core.goals.jobs"
 def _goal(**overrides) -> dict:
     return {
         "id": uuid7(),
+        "user_id": uuid7(),
         "title": "Run a marathon",
         "description": None,
         "target_date": date(2027, 4, 1),
@@ -45,7 +46,7 @@ class TestCallGoalHorizonGuessLlm:
             )
         )
         with patch.object(llm_service_module, "llm_service", fake_service):
-            result = await call_goal_horizon_guess_llm("Run a marathon", "Sub-4 hours", date(2027, 4, 1))
+            result = await call_goal_horizon_guess_llm(uuid7(), "Run a marathon", "Sub-4 hours", date(2027, 4, 1))
 
         assert result == GoalHorizonGuess(horizon="long_term")
         kwargs = fake_service.complete.call_args.kwargs

@@ -5,7 +5,7 @@ elsewhere / manually)."""
 
 import json
 from datetime import date
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 from uuid import uuid4
 
 import pytest
@@ -341,7 +341,7 @@ class TestTaskGoalLink:
         created, mock_llm, _ = await self._created_task(mock_db, candidate, self.GOALS)
         assert created.goal_id == self.GOALS[0]["id"]
         assert created.goal_id_manually_set is False  # an AI link is never sticky
-        mock_llm.assert_called_once_with("x", self.GOALS)
+        mock_llm.assert_called_once_with(ANY, "x", self.GOALS)  # ANY = the pipeline's user_id
 
     @pytest.mark.asyncio
     async def test_unsure_link_is_not_saved(self, mock_db):

@@ -7,6 +7,7 @@ guess is cheap (a visible value the user can change). Not `low`: that tier is Ol
 which isn't installed (open item N-11).
 """
 
+import uuid as uuid_pkg
 from datetime import date
 
 from ...schemas.goal import GoalHorizonGuess
@@ -26,7 +27,7 @@ GOAL_HORIZON_GUESS_RESPONSE_FORMAT = LlmProviderResponseFormat(
 
 
 async def call_goal_horizon_guess_llm(
-    title: str, description: str | None, target_date: date | None
+    user_id: uuid_pkg.UUID, title: str, description: str | None, target_date: date | None
 ) -> GoalHorizonGuess:
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     lines = [f"Title: {title}"]
@@ -40,4 +41,6 @@ async def call_goal_horizon_guess_llm(
         messages=[LlmMessage(role="system", content=SYSTEM_PROMPT), LlmMessage(role="user", content="\n".join(lines))],
         response_format=GOAL_HORIZON_GUESS_RESPONSE_FORMAT,
         validate=GoalHorizonGuess.model_validate_json,
+        user_id=user_id,
+        call_type="goal_horizon_guess",
     )

@@ -6,6 +6,7 @@ over inputs gathered in code (core/briefing/inputs.py), no tools to call — the
 every other LLM call here (decisions-log.md 2026-09-23). No "open question" (that's 1.11).
 """
 
+import uuid as uuid_pkg
 from datetime import date, datetime
 
 from ...schemas.briefing import BriefingDraft
@@ -118,7 +119,7 @@ def format_briefing_prompt(inputs: BriefingInputs) -> str:
     return "\n".join(lines)
 
 
-async def call_briefing_llm(inputs: BriefingInputs) -> BriefingDraft:
+async def call_briefing_llm(user_id: uuid_pkg.UUID, inputs: BriefingInputs) -> BriefingDraft:
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     return await run_with_validation_retry(
         llm_service=service.llm_service,
@@ -129,4 +130,6 @@ async def call_briefing_llm(inputs: BriefingInputs) -> BriefingDraft:
         ],
         response_format=BRIEFING_RESPONSE_FORMAT,
         validate=BriefingDraft.model_validate_json,
+        user_id=user_id,
+        call_type="briefing",
     )

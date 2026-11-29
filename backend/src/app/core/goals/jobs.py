@@ -32,7 +32,9 @@ async def guess_goal_horizon(ctx: dict[str, Any], goal_id: str) -> None:
             return  # the user already set it by hand
 
         try:
-            guess = await call_goal_horizon_guess_llm(goal["title"], goal["description"], goal["target_date"])
+            guess = await call_goal_horizon_guess_llm(
+                goal["user_id"], goal["title"], goal["description"], goal["target_date"]
+            )
         except Exception as exc:
             logger.exception(f"Goal horizon guess failed for goal {goal_id}; retrying.")
             raise Retry(defer=_retry_delay_seconds(ctx.get("job_try", 1))) from exc

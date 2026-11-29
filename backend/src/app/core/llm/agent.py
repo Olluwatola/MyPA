@@ -173,11 +173,13 @@ async def _drive(
 
         if step > max_steps:
             break
-        result = await service.llm_service.complete(tier=tier, messages=work, tools=tool_defs, tool_choice="auto")
+        result = await service.llm_service.complete(
+            tier=tier, messages=work, tools=tool_defs, tool_choice="auto", user_id=user_id, call_type="agent"
+        )
         step += 1
         if result.stop_reason != "tool_use" or not result.tool_calls:
             if failures:
-                return await _verify_reply(work, result.text, failures, tier, step, made, outcomes)
+                return await _verify_reply(work, result.text, failures, tier, step, made, outcomes, user_id)
             return AgentResult(text=result.text, steps=step, tool_calls=made, tool_outcomes=outcomes)
         work.append(LlmMessage(role="assistant", content=result.text or None, tool_calls=result.tool_calls))
         pending = list(result.tool_calls)
@@ -185,7 +187,7 @@ async def _drive(
     # Budget exhausted mid-tool-use: one final no-tools call so the user gets a reply, not nothing.
     if failures:
         work.append(LlmMessage(role="system", content=_verify_note(failures)))
-    final = await service.llm_service.complete(tier=tier, messages=work)
+    final = await service.llm_service.complete(tier=tier, messages=work, user_id=user_id, call_type="agent")
     return AgentResult(
         text=final.text, steps=max_steps, tool_calls=made, tool_outcomes=outcomes, verified=bool(failures)
     )
@@ -203,7 +205,7 @@ def _verify_note(failures: list[str]) -> str:
 
 async def _verify_reply(
     work: list[LlmMessage], draft: str, failures: list[str], tier: LlmTier, step: int,
-    made: list[tuple[str, dict]], outcomes: list[tuple[str, bool]],
+    made: list[tuple[str, dict]], outcomes: list[tuple[str, bool]], user_id: uuid_pkg.UUID,
 ) -> AgentResult:
     """One light self-reflection pass (spec §5): the model re-checks its draft against the
     writes that didn't happen, so the reply can't claim a create/complete that failed."""
@@ -213,7 +215,7 @@ async def _verify_reply(
         LlmMessage(role="assistant", content=draft),
         LlmMessage(role="system", content=_verify_note(failures)),
     ]
-    verified = await service.llm_service.complete(tier=tier, messages=work)
+    verified = await service.llm_service.complete(tier=tier, messages=work, user_id=user_id, call_type="agent")
     return AgentResult(text=verified.text, steps=step, tool_calls=made, tool_outcomes=outcomes, verified=True)
 
 

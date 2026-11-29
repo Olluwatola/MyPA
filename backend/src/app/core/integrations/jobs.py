@@ -384,7 +384,7 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
 
             suggested_goals: list[dict[str, Any]] = []
             if summaries:
-                result = await call_goal_synthesis_llm(summaries)
+                result = await call_goal_synthesis_llm(user_uuid, summaries)
                 # Confident email goals were already auto-created above (through the
                 # extraction pipeline) — never suggest a goal the user already has.
                 kept = await drop_existing_goal_suggestions(db, user_uuid, result.suggested_goals)

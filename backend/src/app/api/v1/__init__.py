@@ -15,6 +15,7 @@ from .ready import router as ready_router
 from .refresh import router as refresh_router
 from .tasks import router as tasks_router
 from .telegram_link import router as telegram_link_router
+from .usage import router as usage_router
 from .users import router as users_router
 from .webhooks_google_calendar import router as webhooks_google_calendar_router
 from .webhooks_notion import router as webhooks_notion_router
@@ -40,3 +41,4 @@ router.include_router(tasks_router)
 router.include_router(goals_router)
 router.include_router(feed_router)
 router.include_router(briefing_router)
+router.include_router(usage_router)

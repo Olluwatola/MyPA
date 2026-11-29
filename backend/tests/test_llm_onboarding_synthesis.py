@@ -4,6 +4,7 @@ retry's actual dependency) — same convention as test_llm_extraction.py."""
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from uuid6 import uuid7
 
 from src.app.core.llm import service as llm_service_module
 from src.app.core.llm.onboarding_synthesis import call_goal_synthesis_llm
@@ -29,7 +30,7 @@ class TestCallGoalSynthesisLlm:
         )
 
         with patch.object(llm_service_module, "llm_service", fake_service):
-            result = await call_goal_synthesis_llm([("email", "Recurring thread about the Q3 report")])
+            result = await call_goal_synthesis_llm(uuid7(), [("email", "Recurring thread about the Q3 report")])
 
         assert result.suggested_goals[0].title == "Finish the Q3 report"
         fake_service.complete.assert_called_once()
@@ -39,4 +40,4 @@ class TestCallGoalSynthesisLlm:
     async def test_raises_if_llm_service_not_initialized(self):
         with patch.object(llm_service_module, "llm_service", None):
             with pytest.raises(AssertionError):
-                await call_goal_synthesis_llm([("email", "some summary")])
+                await call_goal_synthesis_llm(uuid7(), [("email", "some summary")])

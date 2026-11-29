@@ -6,6 +6,7 @@ tool-use."""
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from uuid6 import uuid7
 
 from src.app.core.llm import service as llm_service_module
 from src.app.core.llm.extraction import call_extraction_llm
@@ -31,7 +32,7 @@ class TestCallExtractionLlm:
         )
 
         with patch.object(llm_service_module, "llm_service", fake_service):
-            result = await call_extraction_llm("Remember to buy milk", [])
+            result = await call_extraction_llm(uuid7(), "Remember to buy milk", [])
 
         assert result.summary == "Buy milk"
         fake_service.complete.assert_called_once()
@@ -41,7 +42,7 @@ class TestCallExtractionLlm:
     async def test_raises_if_llm_service_not_initialized(self):
         with patch.object(llm_service_module, "llm_service", None):
             with pytest.raises(AssertionError):
-                await call_extraction_llm("Remember to buy milk", [])
+                await call_extraction_llm(uuid7(), "Remember to buy milk", [])
 
     @pytest.mark.asyncio
     async def test_open_goals_are_listed_with_numbers_in_the_prompt(self):
@@ -57,7 +58,7 @@ class TestCallExtractionLlm:
         goals = [{"title": "Launch ClientPal", "horizon": "short_term"}, {"title": "Run a marathon", "horizon": None}]
 
         with patch.object(llm_service_module, "llm_service", fake_service):
-            await call_extraction_llm("Finish the landing page", goals)
+            await call_extraction_llm(uuid7(), "Finish the landing page", goals)
 
         user_message = fake_service.complete.call_args.kwargs["messages"][1].content
         assert user_message.startswith("Finish the landing page")
@@ -76,6 +77,6 @@ class TestCallExtractionLlm:
             )
         )
         with patch.object(llm_service_module, "llm_service", fake_service):
-            await call_extraction_llm("Buy milk", [])
+            await call_extraction_llm(uuid7(), "Buy milk", [])
 
         assert fake_service.complete.call_args.kwargs["messages"][1].content == "Buy milk"

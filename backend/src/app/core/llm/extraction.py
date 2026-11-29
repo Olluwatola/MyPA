@@ -53,7 +53,9 @@ EXTRACTION_RESPONSE_FORMAT = LlmProviderResponseFormat(
 )
 
 
-async def call_extraction_llm(content: str, open_goals: list[dict[str, Any]]) -> MemoryExtractionResult:
+async def call_extraction_llm(
+    user_id: uuid_pkg.UUID, content: str, open_goals: list[dict[str, Any]]
+) -> MemoryExtractionResult:
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     if open_goals:
         content = f"{content}\n\nThe user's open goals:\n{format_goals_for_prompt(open_goals)}"
@@ -66,6 +68,8 @@ async def call_extraction_llm(content: str, open_goals: list[dict[str, Any]]) ->
         ],
         response_format=EXTRACTION_RESPONSE_FORMAT,
         validate=MemoryExtractionResult.model_validate_json,
+        user_id=user_id,
+        call_type="extraction",
     )
 
 
@@ -82,7 +86,7 @@ async def run_memory_extraction_pipeline(
     unchanged by this default; only `process_calendar_webhook` passes `embed=False`."""
     # Loaded before the call: the prompt lists them so the AI can link a task to one.
     open_goals = await load_open_goals(db, user_id)
-    result = await call_extraction_llm(content, open_goals)
+    result = await call_extraction_llm(user_id, content, open_goals)
 
     # Resolved before the record is written, so the stored `tasks` JSONB shows which
     # links were accepted. Unsure links are never saved (Feature 1.11 will ask).

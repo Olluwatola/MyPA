@@ -36,7 +36,9 @@ async def guess_task_fields(ctx: dict[str, Any], task_id: str, fields: list[str]
             return  # the user already set every requested field by hand
 
         try:
-            guess = await call_task_field_guess_llm(task["title"], task["description"], task["due_date"], still_needed)
+            guess = await call_task_field_guess_llm(
+                task["user_id"], task["title"], task["description"], task["due_date"], still_needed
+            )
         except Exception as exc:
             logger.exception(f"Task field guess failed for task {task_id}; retrying.")
             raise Retry(defer=_retry_delay_seconds(ctx.get("job_try", 1))) from exc

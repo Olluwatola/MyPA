@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel, ValidationError
+from uuid6 import uuid7
 
 from src.app.core.llm.provider import LlmCompletionResult, LlmMessage, LlmProviderResponseFormat, LlmUsage
 from src.app.core.llm.service import LlmService
@@ -34,6 +35,8 @@ class TestRunWithValidationRetry:
             messages=[LlmMessage(role="user", content="hi")],
             response_format=LlmProviderResponseFormat(name="dummy", schema_=DummySchema.model_json_schema()),
             validate=DummySchema.model_validate_json,
+            user_id=uuid7(),
+            call_type="extraction",
         )
 
         assert result.value == "ok"
@@ -54,6 +57,8 @@ class TestRunWithValidationRetry:
                 messages=[LlmMessage(role="user", content="hi")],
                 response_format=LlmProviderResponseFormat(name="dummy", schema_=DummySchema.model_json_schema()),
                 validate=DummySchema.model_validate_json,
+                user_id=uuid7(),
+                call_type="extraction",
             )
 
         assert service.complete.call_count == 3  # 1 initial + 2 corrective retries

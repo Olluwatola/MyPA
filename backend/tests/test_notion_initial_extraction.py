@@ -159,5 +159,5 @@ class TestInitialExtractionGoalLink:
             await run_initial_extraction(mock_db, uuid7(), "token", "page-1")
 
         mock_load.assert_awaited_once()
-        assert mock_extract.call_args.args[2] == open_goals
+        assert mock_extract.call_args.args[3] == open_goals  # (user_id, page_text, chunk, goals)
         assert mock_persist.call_args.args[5][0].goal_id == goal_id

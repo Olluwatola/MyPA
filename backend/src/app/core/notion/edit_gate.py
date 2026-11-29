@@ -91,7 +91,7 @@ async def _handle_fresh_classification(
     target_block: NotionBlock,
 ) -> None:
     open_goals = await load_open_goals(db, user_id)
-    result = await classify_fresh_block(full_page_text, target_block, open_goals)
+    result = await classify_fresh_block(user_id, full_page_text, target_block, open_goals)
 
     if result.outcome == "not_actionable":
         await persist_notion_block_outcome(db, user_id, notion_block_id, notion_page_id, result.summary, [])
@@ -125,7 +125,7 @@ async def _handle_anchored_classification(
 ) -> None:
     existing_items = await _existing_items_for_prompt(db, existing_links)
     open_goals = await load_open_goals(db, user_id)
-    result = await reclassify_anchored_block(full_page_text, target_block, existing_items, open_goals)
+    result = await reclassify_anchored_block(user_id, full_page_text, target_block, existing_items, open_goals)
 
     actions: list[NotionPersistenceAction] = []
     for outcome in result.existing_items:

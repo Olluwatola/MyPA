@@ -5,6 +5,7 @@ from .embedding import Embedding
 from .goal import Goal
 from .ingestion_sync import IngestionSync
 from .integration_connection import IntegrationConnection
+from .llm_usage import LlmUsage
 from .memory_extraction_record import MemoryExtractionRecord
 from .message import Message
 from .notion_block_link import NotionBlockLink
@@ -25,6 +26,7 @@ __all__ = [
     "Goal",
     "IngestionSync",
     "IntegrationConnection",
+    "LlmUsage",
     "MemoryExtractionRecord",
     "Message",
     "NotionBlockLink",

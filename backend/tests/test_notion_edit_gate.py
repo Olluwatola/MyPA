@@ -185,7 +185,7 @@ class TestAnchoredWithDeletedTask:
 
         mock_fresh.assert_not_called()
         assert "is_deleted" not in mock_tasks.get.call_args.kwargs
-        existing_items = mock_anchored.call_args.args[2]
+        existing_items = mock_anchored.call_args.args[3]  # (user_id, page_text, block, existing_items, goals)
         assert existing_items == [
             {"item_id": str(deleted_task_id), "item_type": "task", "title": "Email the client", "description": None}
         ]
@@ -275,7 +275,7 @@ class TestAnchoredWithDeletedGoal:
 
         mock_fresh.assert_not_called()
         assert "is_deleted" not in mock_goals.get.call_args.kwargs
-        assert mock_anchored.call_args.args[2] == [
+        assert mock_anchored.call_args.args[3] == [
             {"item_id": str(deleted_goal_id), "item_type": "goal", "title": "Launch ClientPal", "description": None}
         ]
         actions = mock_persist.call_args.args[5]
@@ -363,7 +363,7 @@ class TestNotionTaskGoalLink:
         )
         actions, mock_classify = await self._fresh_actions(mock_db, [item])
         assert actions[0].goal_id == self.GOAL_ID
-        assert mock_classify.call_args.args[2] == self.OPEN_GOALS
+        assert mock_classify.call_args.args[3] == self.OPEN_GOALS  # (user_id, page_text, block, goals)
 
     @pytest.mark.asyncio
     async def test_unsure_task_link_is_dropped(self, mock_db):

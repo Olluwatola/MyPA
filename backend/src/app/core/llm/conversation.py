@@ -117,7 +117,9 @@ async def generate_conversation_reply(
     messages += [LlmMessage(role=row["role"], content=row["content"]) for row in recent]
 
     if not awaiting_pick:
-        result_completion = await service.llm_service.complete(tier="medium", messages=messages)
+        result_completion = await service.llm_service.complete(
+            tier="medium", messages=messages, user_id=user_id, call_type="conversation"
+        )
         return ConversationReply(text=result_completion.text, briefing=briefing)
 
     draft = await run_with_validation_retry(
@@ -126,6 +128,8 @@ async def generate_conversation_reply(
         messages=messages,
         response_format=CONVERSATION_REPLY_RESPONSE_FORMAT,
         validate=ConversationReplyDraft.model_validate_json,
+        user_id=user_id,
+        call_type="conversation",
     )
     pick = draft.briefing_pick
     # Only an option the user was actually shown counts (same rule as 1.9's goal ids).

@@ -1,7 +1,13 @@
 """Fake LlmProvider implementations (plain classes conforming to the Protocol,
-not the real HTTP adapters) assigned to high/medium/low."""
+not the real HTTP adapters) assigned to high/medium/low.
+
+`record_usage` (the ledger write the gateway fires, Feature 1.14) is patched out here — it
+opens its own DB session, which these pure-unit tests don't have — and asserted on instead."""
+
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from uuid6 import uuid7
 
 from src.app.core.llm.provider import LlmCompletionResult, LlmMessage, LlmProviderCompletionRequest, LlmUsage
 from src.app.core.llm.service import LlmService
@@ -27,16 +33,22 @@ class FakeProvider:
 
 class TestLlmService:
     @pytest.mark.asyncio
-    async def test_complete_calls_the_requested_tier_only(self):
+    async def test_complete_calls_the_requested_tier_only_and_records_usage(self):
         high, medium, low = FakeProvider("high"), FakeProvider("medium"), FakeProvider("low")
         service = LlmService(providers={"high": high, "medium": medium, "low": low})
+        user_id = uuid7()
 
-        result = await service.complete(tier="high", messages=[LlmMessage(role="user", content="hi")])
+        with patch("src.app.core.llm.service.record_usage", new=AsyncMock()) as record:
+            result = await service.complete(
+                tier="high", messages=[LlmMessage(role="user", content="hi")], user_id=user_id, call_type="extraction"
+            )
 
         assert result.text == "response from high"
         assert high.received_request is not None
         assert medium.received_request is None
         assert low.received_request is None
+        # One ledger row per real call, attributed to the caller, at the gateway.
+        record.assert_awaited_once_with(user_id=user_id, call_type="extraction", tier="high", result=result)
 
     @pytest.mark.asyncio
     async def test_provider_error_propagates_unchanged_no_fallback(self):
@@ -44,5 +56,8 @@ class TestLlmService:
         high = FakeProvider("high", raise_error=error)
         service = LlmService(providers={"high": high})
 
-        with pytest.raises(RuntimeError, match="provider exploded"):
-            await service.complete(tier="high", messages=[LlmMessage(role="user", content="hi")])
+        with patch("src.app.core.llm.service.record_usage", new=AsyncMock()):
+            with pytest.raises(RuntimeError, match="provider exploded"):
+                await service.complete(
+                    tier="high", messages=[LlmMessage(role="user", content="hi")], user_id=uuid7(), call_type="agent"
+                )

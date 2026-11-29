@@ -6,6 +6,7 @@ job than full memory extraction, and a wrong guess is cheap (a visible default t
 can change). Not `low`: that tier is Ollama, which isn't installed (open item N-11).
 """
 
+import uuid as uuid_pkg
 from datetime import date
 
 from ...schemas.task import TaskFieldGuess
@@ -28,7 +29,7 @@ TASK_FIELD_GUESS_RESPONSE_FORMAT = LlmProviderResponseFormat(
 
 
 async def call_task_field_guess_llm(
-    title: str, description: str | None, due_date: date | None, fields: list[str]
+    user_id: uuid_pkg.UUID, title: str, description: str | None, due_date: date | None, fields: list[str]
 ) -> TaskFieldGuess:
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     lines = [f"Title: {title}"]
@@ -43,4 +44,6 @@ async def call_task_field_guess_llm(
         messages=[LlmMessage(role="system", content=SYSTEM_PROMPT), LlmMessage(role="user", content="\n".join(lines))],
         response_format=TASK_FIELD_GUESS_RESPONSE_FORMAT,
         validate=TaskFieldGuess.model_validate_json,
+        user_id=user_id,
+        call_type="task_field_guess",
     )

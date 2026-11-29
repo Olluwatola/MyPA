@@ -5,6 +5,9 @@ slice (see decisions-log.md). No tier-to-tier or provider-to-provider fallback: 
 fails, it fails.
 """
 
+import uuid as uuid_pkg
+
+from ...schemas.llm_usage import LlmCallType
 from .provider import (
     LlmCompletionResult,
     LlmMessage,
@@ -15,6 +18,7 @@ from .provider import (
     LlmToolChoice,
     ToolDefinition,
 )
+from .usage import record_usage
 
 
 class LlmService:
@@ -25,13 +29,19 @@ class LlmService:
         self,
         tier: LlmTier,
         messages: list[LlmMessage],
+        *,
+        user_id: uuid_pkg.UUID,
+        call_type: LlmCallType,
         max_tokens: int | None = None,
         response_format: LlmProviderResponseFormat | None = None,
         tools: list[ToolDefinition] | None = None,
         tool_choice: LlmToolChoice | None = None,
     ) -> LlmCompletionResult:
+        # `user_id` + `call_type` are required and keyword-only, so the type checker forces every
+        # call site to attribute its usage — the gateway records one ledger row per real call here
+        # (Feature 1.14), catching every retry with no per-site logic.
         provider = self._providers[tier]
-        return await provider.complete(
+        result = await provider.complete(
             LlmProviderCompletionRequest(
                 messages=messages,
                 max_tokens=max_tokens,
@@ -40,6 +50,8 @@ class LlmService:
                 tool_choice=tool_choice,
             )
         )
+        await record_usage(user_id=user_id, call_type=call_type, tier=tier, result=result)
+        return result
 
 
 # Built at startup in core/setup.py via build_llm_provider for each of the three tiers —

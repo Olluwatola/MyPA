@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
+from uuid6 import uuid7
 
 from src.app.core.briefing.compose import EMPTY_DAY_TEXT, compose_briefing
 from src.app.core.briefing.inputs import BriefingInputs
@@ -148,7 +149,7 @@ class TestCallBriefingLlm:
         llm = MagicMock()
         llm.complete = AsyncMock(return_value=completion)
         with patch("src.app.core.llm.briefing.service.llm_service", llm):
-            draft = await briefing.call_briefing_llm(_inputs())
+            draft = await briefing.call_briefing_llm(uuid7(), _inputs())
         kwargs = llm.complete.call_args.kwargs
         assert kwargs["tier"] == "high"
         assert kwargs["response_format"].name == "write_morning_briefing"

@@ -6,11 +6,13 @@ response text didn't parse into the expected shape. Retries the same tier up to
 conversation so the model can self-correct.
 """
 
+import uuid as uuid_pkg
 from collections.abc import Callable
 from typing import TypeVar
 
 from pydantic import ValidationError
 
+from ...schemas.llm_usage import LlmCallType
 from .provider import LlmMessage, LlmProviderResponseFormat, LlmTier
 from .service import LlmService
 
@@ -25,12 +27,23 @@ async def run_with_validation_retry(
     messages: list[LlmMessage],
     response_format: LlmProviderResponseFormat,
     validate: Callable[[str], T],
+    *,
+    user_id: uuid_pkg.UUID,
+    call_type: LlmCallType,
     max_corrective_retries: int = DEFAULT_MAX_CORRECTIVE_RETRIES,
 ) -> T:
+    # `user_id`/`call_type` are threaded straight through to `complete`, so each corrective retry
+    # is billed as its own call (a retry genuinely re-calls the model — genuinely new tokens).
     current_messages = list(messages)
     last_error: Exception | None = None
     for _attempt in range(max_corrective_retries + 1):
-        result = await llm_service.complete(tier=tier, messages=current_messages, response_format=response_format)
+        result = await llm_service.complete(
+            tier=tier,
+            messages=current_messages,
+            user_id=user_id,
+            call_type=call_type,
+            response_format=response_format,
+        )
         try:
             return validate(result.text)
         except (ValidationError, ValueError) as exc:
