@@ -8,6 +8,11 @@ reuse principle as `generate_conversation_reply`. Read tools run inline. A write
 user hasn't permanently granted **suspends** the run (plan §3.1): the loop returns
 `AgentSuspended` carrying everything needed to resume it after the user confirms on Telegram
 (persisted as an `agent_run` row by the caller). `resume_agent` picks it back up.
+
+Verification (slice 6, spec §5): a write handler raises `ToolActionFailed` when the action
+could not be performed (bad input, no/ambiguous match) — it didn't happen. The loop records
+those, and before the final reply runs one light self-reflection pass that forces the reply
+to not claim a write that failed. No per-call LLM-judge (spec §5).
 """
 
 import uuid as uuid_pkg
@@ -28,6 +33,13 @@ ToolHandler = Callable[[AsyncSession, uuid_pkg.UUID, dict], Awaitable[str]]
 DEFAULT_MAX_STEPS = 6
 
 
+class ToolActionFailed(Exception):
+    """A write handler raises this when the action could not be performed as asked (missing
+    input, no match, ambiguous match). Its message is still fed to the model as the
+    observation, but the harness also records that this write did NOT happen, so the final
+    reply is verified against it (slice 6)."""
+
+
 @dataclass(frozen=True)
 class Tool:
     definition: ToolDefinition
@@ -44,6 +56,8 @@ class AgentResult:
     steps: int
     # (name, arguments) of every tool call made, in order — for tests now, the decision log later.
     tool_calls: list[tuple[str, dict]] = field(default_factory=list)
+    # True when the reply went through the verify-before-claim reflection pass (a write failed).
+    verified: bool = False
 
 
 @dataclass
@@ -74,7 +88,8 @@ async def run_agent(
     too, so the model can recover or explain rather than crashing the turn (plan §5)."""
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     return await _drive(
-        db, user_id, list(messages), tools, grants, tier, step=1, pending=[], made=[], max_steps=max_steps
+        db, user_id, list(messages), tools, grants, tier, step=1, pending=[], made=[], failures=[],
+        max_steps=max_steps,
     )
 
 
@@ -94,19 +109,23 @@ async def resume_agent(
     work = [LlmMessage.model_validate(m) for m in state["messages"]]
     pending = [ToolCall.model_validate(c) for c in state["remaining_calls"]]
     made: list[tuple[str, dict]] = [(name, args) for name, args in state["made"]]
+    failures: list[str] = list(state.get("failures", []))
     registry = {t.definition.name: t for t in tools}
 
     call = pending.pop(0)  # the write awaiting confirmation
     made.append((call.name, call.arguments))
+    tool = registry.get(call.name)
     if decision == "run":
-        observation = await _run_tool(db, user_id, registry, call.name, call.arguments)
+        observation, ok = await _run_tool(db, user_id, registry, call.name, call.arguments)
+        if tool is not None and tool.writes and not ok:
+            failures.append(observation)
     else:
         observation = f"The user declined to run '{call.name}', so it was not performed."
     work.append(LlmMessage(role="tool", tool_call_id=call.id, content=observation))
 
     return await _drive(
         db, user_id, work, tools, grants, state["tier"], step=state["step"], pending=pending, made=made,
-        max_steps=state["max_steps"],
+        failures=failures, max_steps=state["max_steps"],
     )
 
 
@@ -120,6 +139,7 @@ async def _drive(
     step: int,
     pending: list[ToolCall],
     made: list[tuple[str, dict]],
+    failures: list[str],
     max_steps: int,
 ) -> AgentResult | AgentSuspended:
     assert service.llm_service is not None
@@ -132,19 +152,16 @@ async def _drive(
             call = pending[0]
             tool = registry.get(call.name)
             if tool is not None and tool.writes and call.name not in grants:
-                label = tool.confirm_label(call.arguments) if tool.confirm_label else f"Run {call.name}?"
-                state = {
-                    "messages": [m.model_dump(mode="json") for m in work],
-                    "remaining_calls": [c.model_dump(mode="json") for c in pending],
-                    "step": step,
-                    "tier": tier,
-                    "made": [[name, args] for name, args in made],
-                    "max_steps": max_steps,
-                }
-                return AgentSuspended(call.name, call.arguments, label, state, made)
+                return AgentSuspended(
+                    call.name, call.arguments,
+                    tool.confirm_label(call.arguments) if tool.confirm_label else f"Run {call.name}?",
+                    _serialize(work, pending, step, tier, made, failures, max_steps), made,
+                )
             pending.pop(0)
             made.append((call.name, call.arguments))
-            observation = await _run_tool(db, user_id, registry, call.name, call.arguments)
+            observation, ok = await _run_tool(db, user_id, registry, call.name, call.arguments)
+            if tool is not None and tool.writes and not ok:
+                failures.append(observation)
             work.append(LlmMessage(role="tool", tool_call_id=call.id, content=observation))
 
         if step > max_steps:
@@ -152,23 +169,72 @@ async def _drive(
         result = await service.llm_service.complete(tier=tier, messages=work, tools=tool_defs, tool_choice="auto")
         step += 1
         if result.stop_reason != "tool_use" or not result.tool_calls:
+            if failures:
+                return await _verify_reply(work, result.text, failures, tier, step, made)
             return AgentResult(text=result.text, steps=step, tool_calls=made)
         work.append(LlmMessage(role="assistant", content=result.text or None, tool_calls=result.tool_calls))
         pending = list(result.tool_calls)
 
     # Budget exhausted mid-tool-use: one final no-tools call so the user gets a reply, not nothing.
+    if failures:
+        work.append(LlmMessage(role="system", content=_verify_note(failures)))
     final = await service.llm_service.complete(tier=tier, messages=work)
-    return AgentResult(text=final.text, steps=max_steps, tool_calls=made)
+    return AgentResult(text=final.text, steps=max_steps, tool_calls=made, verified=bool(failures))
+
+
+def _verify_note(failures: list[str]) -> str:
+    joined = "\n".join(f"- {f}" for f in failures)
+    return (
+        "Before you reply, verify accuracy. These actions did NOT succeed, so you must not tell the user "
+        f"they are done:\n{joined}\n"
+        "Rewrite your reply so it never claims a failed action as completed — report honestly what happened "
+        "or ask for what's needed. If your reply already handles this correctly, repeat it unchanged."
+    )
+
+
+async def _verify_reply(
+    work: list[LlmMessage], draft: str, failures: list[str], tier: LlmTier, step: int, made: list[tuple[str, dict]]
+) -> AgentResult:
+    """One light self-reflection pass (spec §5): the model re-checks its draft against the
+    writes that didn't happen, so the reply can't claim a create/complete that failed."""
+    assert service.llm_service is not None
+    work = [
+        *work,
+        LlmMessage(role="assistant", content=draft),
+        LlmMessage(role="system", content=_verify_note(failures)),
+    ]
+    verified = await service.llm_service.complete(tier=tier, messages=work)
+    return AgentResult(text=verified.text, steps=step, tool_calls=made, verified=True)
+
+
+def _serialize(
+    work: list[LlmMessage], pending: list[ToolCall], step: int, tier: LlmTier,
+    made: list[tuple[str, dict]], failures: list[str], max_steps: int,
+) -> dict[str, Any]:
+    return {
+        "messages": [m.model_dump(mode="json") for m in work],
+        "remaining_calls": [c.model_dump(mode="json") for c in pending],
+        "step": step,
+        "tier": tier,
+        "made": [[name, args] for name, args in made],
+        "failures": failures,
+        "max_steps": max_steps,
+    }
 
 
 async def _run_tool(
     db: AsyncSession, user_id: uuid_pkg.UUID, registry: dict[str, Tool], name: str, arguments: dict
-) -> str:
+) -> tuple[str, bool]:
+    """Returns `(observation, ok)`. `ok` is False when the tool is unknown, the action could
+    not be performed (`ToolActionFailed`), or the handler errored — the harness uses it to
+    verify write claims; the model sees `observation` either way."""
     tool = registry.get(name)
     if tool is None:
-        return f"Error: unknown tool '{name}'."
+        return f"Error: unknown tool '{name}'.", False
     try:
-        return await tool.handler(db, user_id, arguments)
+        return await tool.handler(db, user_id, arguments), True
+    except ToolActionFailed as exc:
+        return str(exc), False
     except Exception as exc:
         logger.exception(f"Agent tool '{name}' failed for user {user_id}")
-        return f"Error running '{name}': {exc}"
+        return f"Error running '{name}': {exc}", False

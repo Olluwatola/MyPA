@@ -21,7 +21,7 @@ from ..goals.context import format_goals_for_chat, load_open_goals
 from ..integrations.google_calendar import calendar_list_events, parse_calendar_event
 from ..integrations.token_refresh import get_valid_access_token
 from ..utils import queue
-from .agent import Tool
+from .agent import Tool, ToolActionFailed
 from .provider import ToolDefinition
 from .retrieval import search_similar_memories
 
@@ -121,14 +121,16 @@ def _match(rows: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
     return [r for r in rows if q in r["title"].lower()]
 
 
-def _resolve_one(rows: list[dict[str, Any]], query: str, noun: str) -> tuple[dict[str, Any] | None, str | None]:
+def _resolve_one(rows: list[dict[str, Any]], query: str, noun: str) -> dict[str, Any]:
+    """Resolve a title substring to exactly one row, or raise `ToolActionFailed` (the action
+    didn't happen — no match, or ambiguous). The message still guides the model to ask."""
     matches = _match(rows, query)
     if not matches:
-        return None, f"No {noun} matches “{query}”."
+        raise ToolActionFailed(f"No {noun} matches “{query}”.")
     if len(matches) > 1:
         titles = ", ".join(f"“{m['title']}”" for m in matches[:5])
-        return None, f"Several {noun}s match “{query}”: {titles}. Ask the user which one."
-    return matches[0], None
+        raise ToolActionFailed(f"Several {noun}s match “{query}”: {titles}. Ask the user which one.")
+    return matches[0]
 
 
 def _parse_date(value: Any) -> date | None:
@@ -166,7 +168,7 @@ async def _live_goals(db: AsyncSession, user_id: uuid_pkg.UUID) -> list[dict[str
 async def _create_task(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
     title = (args.get("title") or "").strip()
     if not title:
-        return "A task needs a title."
+        raise ToolActionFailed("A task needs a title.")
     urgency = args.get("urgency") if args.get("urgency") in ("low", "medium", "high") else "medium"
     created = await crud_tasks.create(
         db=db,
@@ -186,11 +188,8 @@ async def _create_task(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> 
 async def _complete_task(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
     query = (args.get("query") or "").strip()
     if not query:
-        return "Provide the task to complete."
-    task, error = _resolve_one(await _open_tasks(db, user_id), query, "open task")
-    if error:
-        return error
-    assert task is not None
+        raise ToolActionFailed("Provide the task to complete.")
+    task = _resolve_one(await _open_tasks(db, user_id), query, "open task")
     await crud_tasks.update(db=db, object={"status": "done"}, id=task["id"])
     await _enqueue_status_sync("task", task["id"])
     return f"Marked “{task['title']}” done."
@@ -199,7 +198,7 @@ async def _complete_task(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -
 async def _create_goal(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
     title = (args.get("title") or "").strip()
     if not title:
-        return "A goal needs a title."
+        raise ToolActionFailed("A goal needs a title.")
     horizon = args.get("horizon") if args.get("horizon") in ("short_term", "long_term") else None
     created = await crud_goals.create(
         db=db,
@@ -219,13 +218,10 @@ async def _update_goal_status(db: AsyncSession, user_id: uuid_pkg.UUID, args: di
     query = (args.get("query") or "").strip()
     status = args.get("status")
     if not query:
-        return "Provide the goal to update."
+        raise ToolActionFailed("Provide the goal to update.")
     if status not in GOAL_STATUSES:
-        return f"Status must be one of: {', '.join(GOAL_STATUSES)}."
-    goal, error = _resolve_one(await _live_goals(db, user_id), query, "goal")
-    if error:
-        return error
-    assert goal is not None
+        raise ToolActionFailed(f"Status must be one of: {', '.join(GOAL_STATUSES)}.")
+    goal = _resolve_one(await _live_goals(db, user_id), query, "goal")
     await crud_goals.update(db=db, object={"status": status}, id=goal["id"])
     await _enqueue_status_sync("goal", goal["id"])
     return f"Set goal “{goal['title']}” to {status}."
@@ -235,14 +231,9 @@ async def _link_task_to_goal(db: AsyncSession, user_id: uuid_pkg.UUID, args: dic
     task_query = (args.get("task_query") or "").strip()
     goal_query = (args.get("goal_query") or "").strip()
     if not task_query or not goal_query:
-        return "Provide both a task and a goal."
-    task, task_error = _resolve_one(await _open_tasks(db, user_id), task_query, "open task")
-    if task_error:
-        return task_error
-    goal, goal_error = _resolve_one(await _live_goals(db, user_id), goal_query, "goal")
-    if goal_error:
-        return goal_error
-    assert task is not None and goal is not None
+        raise ToolActionFailed("Provide both a task and a goal.")
+    task = _resolve_one(await _open_tasks(db, user_id), task_query, "open task")
+    goal = _resolve_one(await _live_goals(db, user_id), goal_query, "goal")
     await crud_tasks.update(db=db, object={"goal_id": goal["id"], "goal_id_manually_set": True}, id=task["id"])
     return f"Linked “{task['title']}” to goal “{goal['title']}”."
 

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from src.app.core.llm.agent import AgentResult, AgentSuspended, Tool, resume_agent, run_agent
+from src.app.core.llm.agent import AgentResult, AgentSuspended, Tool, ToolActionFailed, resume_agent, run_agent
 from src.app.core.llm.provider import LlmCompletionResult, LlmMessage, LlmUsage, ToolCall, ToolDefinition
 
 MODULE = "src.app.core.llm.agent"
@@ -193,3 +193,60 @@ class TestWriteConfirmGuardrail:
         handler.assert_not_awaited()
         final_msgs = svc.complete.call_args_list[-1].kwargs["messages"]
         assert any(m.role == "tool" and "declined to run 'create_task'" in m.content for m in final_msgs)
+
+
+class TestVerifyBeforeClaim:
+    @pytest.mark.asyncio
+    async def test_a_failed_write_forces_a_verification_reflection_pass(self, mock_db):
+        # The write handler reports the action didn't happen; the draft reply then goes through
+        # one honesty-reflection pass with the failure noted.
+        handler = AsyncMock(side_effect=ToolActionFailed("No open task matches “milk”."))
+        calls = [ToolCall(id="w1", name="create_task", arguments={"title": "Milk"})]
+        svc = _service([_tool_use(calls), _final("All done, created it!"), _final("I couldn't find that task.")])
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            result = await run_agent(
+                mock_db, uuid4(), [LlmMessage(role="user", content="add milk")], [_write_tool(handler)],
+                grants=frozenset({"create_task"}),  # granted so it runs inline and fails
+            )
+
+        assert isinstance(result, AgentResult)
+        assert result.verified is True
+        assert result.text == "I couldn't find that task."
+        assert svc.complete.call_count == 3
+        verify_msgs = svc.complete.call_args_list[-1].kwargs["messages"]
+        assert any(m.role == "assistant" and m.content == "All done, created it!" for m in verify_msgs)
+        assert any(m.role == "system" and "did NOT succeed" in (m.content or "") for m in verify_msgs)
+
+    @pytest.mark.asyncio
+    async def test_a_successful_write_skips_verification(self, mock_db):
+        handler = AsyncMock(return_value="Created task “Milk”.")
+        calls = [ToolCall(id="w1", name="create_task", arguments={"title": "Milk"})]
+        svc = _service([_tool_use(calls), _final("Done — added milk.")])
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            result = await run_agent(
+                mock_db, uuid4(), [LlmMessage(role="user", content="add milk")], [_write_tool(handler)],
+                grants=frozenset({"create_task"}),
+            )
+
+        assert isinstance(result, AgentResult)
+        assert result.verified is False
+        assert result.text == "Done — added milk."
+        assert svc.complete.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_resume_run_that_fails_also_verifies(self, mock_db):
+        handler = AsyncMock(side_effect=ToolActionFailed("No open task matches “milk”."))
+        calls = [ToolCall(id="w1", name="create_task", arguments={"title": "Milk"})]
+        svc = _service([_tool_use(calls), _final("Created it!"), _final("Actually, I couldn't.")])
+        tool = _write_tool(handler)
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            suspended = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="add milk")], [tool])
+            assert isinstance(suspended, AgentSuspended)
+            result = await resume_agent(mock_db, uuid4(), suspended.state, "run", [tool])
+
+        assert isinstance(result, AgentResult)
+        assert result.verified is True
+        assert result.text == "Actually, I couldn't."

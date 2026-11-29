@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 
+from src.app.core.llm.agent import ToolActionFailed
 from src.app.core.llm.agent_tools import (
     _complete_task,
     _create_goal,
@@ -110,10 +111,10 @@ class TestCreateTask:
         assert obj.due_date == date(2026, 12, 5)
 
     @pytest.mark.asyncio
-    async def test_missing_title(self, mock_db):
+    async def test_missing_title_raises(self, mock_db):
         with patch(f"{MODULE}.crud_tasks.create", new=AsyncMock()) as create:
-            out = await _create_task(mock_db, uuid4(), {})
-        assert out == "A task needs a title."
+            with pytest.raises(ToolActionFailed, match="needs a title"):
+                await _create_task(mock_db, uuid4(), {})
         create.assert_not_awaited()
 
 
@@ -133,21 +134,21 @@ class TestCompleteTask:
         sync.assert_awaited_once_with("task", task_id)
 
     @pytest.mark.asyncio
-    async def test_ambiguous_match_asks_for_disambiguation(self, mock_db):
+    async def test_ambiguous_match_raises_without_updating(self, mock_db):
         rows = {"data": [{"id": uuid4(), "title": "Call Sam"}, {"id": uuid4(), "title": "Call Pat"}]}
         with (
             patch(f"{MODULE}.crud_tasks.get_multi", new=AsyncMock(return_value=rows)),
             patch(f"{MODULE}.crud_tasks.update", new=AsyncMock()) as update,
         ):
-            out = await _complete_task(mock_db, uuid4(), {"query": "call"})
-        assert "Several open tasks match" in out
+            with pytest.raises(ToolActionFailed, match="Several open tasks match"):
+                await _complete_task(mock_db, uuid4(), {"query": "call"})
         update.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_no_match(self, mock_db):
+    async def test_no_match_raises(self, mock_db):
         with patch(f"{MODULE}.crud_tasks.get_multi", new=AsyncMock(return_value={"data": []})):
-            out = await _complete_task(mock_db, uuid4(), {"query": "nope"})
-        assert out == "No open task matches “nope”."
+            with pytest.raises(ToolActionFailed, match="No open task matches"):
+                await _complete_task(mock_db, uuid4(), {"query": "nope"})
 
 
 class TestCreateGoal:
@@ -176,8 +177,8 @@ class TestUpdateGoalStatus:
     @pytest.mark.asyncio
     async def test_rejects_unknown_status(self, mock_db):
         with patch(f"{MODULE}.crud_goals.get_multi", new=AsyncMock()) as get_multi:
-            out = await _update_goal_status(mock_db, uuid4(), {"query": "ship", "status": "archived"})
-        assert "Status must be one of" in out
+            with pytest.raises(ToolActionFailed, match="Status must be one of"):
+                await _update_goal_status(mock_db, uuid4(), {"query": "ship", "status": "archived"})
         get_multi.assert_not_awaited()
 
 
