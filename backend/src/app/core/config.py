@@ -240,6 +240,9 @@ class ChatAgentSettings(BaseSettings):
     CHAT_MAX_PREFERENCES: int = 10
     # Upper bound on turns scanned per assembly (newest first).
     CHAT_HISTORY_SCAN_LIMIT: int = 200
+    # Step budget (model tool-rounds) for a planned multi-step agent run — higher than the
+    # default single-request budget because a plan works through several tool calls (slice 7).
+    CHAT_PLAN_MAX_STEPS: int = 10
 
 
 class BriefingSettings(BaseSettings):

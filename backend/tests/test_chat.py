@@ -7,9 +7,10 @@ from uuid import uuid4
 
 import pytest
 
+from src.app.core.config import settings
 from src.app.core.llm import chat
-from src.app.core.llm.agent import AgentResult, AgentSuspended
-from src.app.core.llm.chat import IntakeRoute, _run_agent_reply, classify_intake, generate_chat_reply
+from src.app.core.llm.agent import DEFAULT_MAX_STEPS, AgentResult, AgentSuspended
+from src.app.core.llm.chat import AgentPlan, IntakeRoute, _run_agent_reply, classify_intake, generate_chat_reply
 from src.app.core.llm.context import AssembledHistory
 from src.app.core.llm.conversation import ConversationReply
 
@@ -30,6 +31,30 @@ class TestClassifyIntake:
 
         assert route == "agent"
         assert run.call_args.kwargs["tier"] == "low"
+
+    @pytest.mark.asyncio
+    async def test_returns_the_plan_route(self):
+        with (
+            patch(f"{MODULE}.service.llm_service", MagicMock()),
+            patch(f"{MODULE}.run_with_validation_retry", new=AsyncMock(return_value=IntakeRoute(route="plan"))),
+        ):
+            route = await classify_intake("reorganise my whole week")
+        assert route == "plan"
+
+
+class TestPlanSteps:
+    @pytest.mark.asyncio
+    async def test_plans_at_high_tier_and_drops_blank_steps(self):
+        with (
+            patch(f"{MODULE}.service.llm_service", MagicMock()),
+            patch(
+                f"{MODULE}.run_with_validation_retry",
+                new=AsyncMock(return_value=AgentPlan(steps=["Check calendar", "  ", "Reschedule task"])),
+            ) as run,
+        ):
+            steps = await chat.plan_steps([chat.LlmMessage(role="user", content="sort my day")])
+        assert steps == ["Check calendar", "Reschedule task"]
+        assert run.call_args.kwargs["tier"] == "high"
 
 
 class TestGenerateChatReplyRouting:
@@ -74,7 +99,17 @@ class TestGenerateChatReplyRouting:
         assert result.briefing == RESOLVED
         assert result.briefing_pick is None
         agent.assert_awaited_once()
+        assert agent.await_args.kwargs["plan"] is False
         oneshot.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_plan_route_runs_the_agent_with_planning_on(self, mock_db):
+        p = self._patches(briefing=None, route="plan")
+        with p[0], p[1], p[2], p[3], p[4], p[5] as agent:
+            result = await generate_chat_reply(mock_db, uuid4(), uuid4())
+
+        assert result.text == "agent answer"
+        assert agent.await_args.kwargs["plan"] is True
 
 
 class TestGenerateChatReplySuspension:
@@ -126,3 +161,61 @@ class TestRunAgentReply:
         assert any("Tola" in (m.content or "") for m in messages)
         assert messages[-1].content == "hello"
         assert [t.definition.name for t in tools] == [t.definition.name for t in chat.AGENT_TOOLS]
+        assert run_agent.call_args.kwargs["max_steps"] == DEFAULT_MAX_STEPS
+
+
+class TestPlanAndExecute:
+    def _context_patches(self):
+        history = AssembledHistory(summary=None, tail=[{"role": "user", "content": "sort my day"}])
+        return (
+            patch(f"{MODULE}.crud_conversations.get", new=AsyncMock(return_value={"id": uuid4()})),
+            patch(f"{MODULE}.assemble_history", new=AsyncMock(return_value=history)),
+            patch(f"{MODULE}.load_preferences", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.search_similar_memories", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.load_tool_grants", new=AsyncMock(return_value=frozenset())),
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_multi_step_plan_is_injected_and_raises_the_budget(self, mock_db):
+        run_agent = AsyncMock(return_value=AgentResult(text="done", steps=3))
+        c = self._context_patches()
+        with (
+            c[0], c[1], c[2], c[3], c[4], c[5],
+            patch(f"{MODULE}.plan_steps", new=AsyncMock(return_value=["Check calendar", "Reschedule the task"])),
+            patch(f"{MODULE}.run_agent", new=run_agent),
+        ):
+            await _run_agent_reply(mock_db, uuid4(), uuid4(), {"first_name": "Tola"}, None, "sort my day", plan=True)
+
+        messages = run_agent.call_args.args[2]
+        assert any("Your plan for this request" in (m.content or "") for m in messages)
+        assert run_agent.call_args.kwargs["max_steps"] == settings.CHAT_PLAN_MAX_STEPS
+
+    @pytest.mark.asyncio
+    async def test_a_single_step_plan_is_not_injected(self, mock_db):
+        run_agent = AsyncMock(return_value=AgentResult(text="done", steps=1))
+        c = self._context_patches()
+        with (
+            c[0], c[1], c[2], c[3], c[4], c[5],
+            patch(f"{MODULE}.plan_steps", new=AsyncMock(return_value=["Just do the one thing"])),
+            patch(f"{MODULE}.run_agent", new=run_agent),
+        ):
+            await _run_agent_reply(mock_db, uuid4(), uuid4(), {"first_name": "Tola"}, None, "do a thing", plan=True)
+
+        messages = run_agent.call_args.args[2]
+        assert not any("Your plan for this request" in (m.content or "") for m in messages)
+        assert run_agent.call_args.kwargs["max_steps"] == DEFAULT_MAX_STEPS
+
+    @pytest.mark.asyncio
+    async def test_the_agent_route_does_not_plan(self, mock_db):
+        run_agent = AsyncMock(return_value=AgentResult(text="done", steps=1))
+        c = self._context_patches()
+        with (
+            c[0], c[1], c[2], c[3], c[4], c[5],
+            patch(f"{MODULE}.plan_steps", new=AsyncMock()) as plan,
+            patch(f"{MODULE}.run_agent", new=run_agent),
+        ):
+            await _run_agent_reply(mock_db, uuid4(), uuid4(), {"first_name": "Tola"}, None, "one thing", plan=False)
+
+        plan.assert_not_awaited()
+        assert run_agent.call_args.kwargs["max_steps"] == DEFAULT_MAX_STEPS

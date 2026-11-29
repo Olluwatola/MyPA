@@ -1,11 +1,12 @@
-"""The chat entry point (plan §5). A cheap per-turn intake router picks the one-shot reply
-(today's path, now the 'simple' branch) for simple turns and the tool-using agent for
-complex / tool-worthy / unsure turns. Channel-agnostic, same as the reply it wraps —
-`process_telegram_message` calls this instead of `generate_conversation_reply` directly.
+"""The chat entry point (plan §5). A cheap per-turn intake router routes the turn three ways:
+'simple' → the one-shot reply (today's path); 'agent' → the tool-using ReAct agent for a single
+look-up/change; 'plan' → plan-and-execute (a high-tier step plan, then the agent works through it
+with a larger budget). Channel-agnostic, same as the reply it wraps — `process_telegram_message`
+calls this instead of `generate_conversation_reply` directly.
 
-Read-only this slice (the agent runs the §7 read tools); write tools + the confirm guardrail
-arrive in slice 5. A briefing awaiting a pick always takes the one-shot path, which owns the
-typed-pick detection.
+The agent runs the read + write tools (writes confirm-gated, slice 5) and verifies write claims
+before replying (slice 6). A briefing awaiting a pick always takes the one-shot path, which owns
+the typed-pick detection.
 """
 
 import uuid as uuid_pkg
@@ -25,9 +26,10 @@ from ...schemas.conversation import ConversationRead
 from ...schemas.message import MessageRead
 from ...schemas.tool_grant import ToolGrantRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
+from ..config import settings
 from ..goals.context import format_goals_for_chat, load_open_goals
 from . import service
-from .agent import AgentResult, AgentSuspended, run_agent
+from .agent import DEFAULT_MAX_STEPS, AgentResult, AgentSuspended, run_agent
 from .agent_tools import AGENT_TOOLS
 from .context import assemble_history, format_preamble, load_preferences
 from .conversation import ConversationReply, generate_conversation_reply
@@ -43,28 +45,47 @@ AGENT_SYSTEM_PROMPT = (
     "changes on their behalf. Use them when the answer depends on the user's data; otherwise just reply. "
     "Only tell the user an action is done when the tool result confirms it — if a tool reports an error, or "
     "that it could not find or could not tell apart the item you meant, say so or ask, never claim an action "
-    "you did not get confirmation for. Keep replies conversational and concise, and weigh the user's open "
-    "goals when they ask what to focus on."
+    "you did not get confirmation for. "
+    "When choices conflict, prioritise in this order: the user's safety and their explicit permissions first, "
+    "then the task they actually asked for, then the quality of the result, then speed and cost. "
+    "Keep replies conversational and concise, and weigh the user's open goals when they ask what to focus on."
 )
 
 INTAKE_SYSTEM_PROMPT = (
-    "Classify how to handle the user's latest message. Choose 'agent' if answering needs to look up or "
-    "change the user's tasks, goals, calendar, or memory, or needs multiple steps. Choose 'simple' for "
-    "casual chat, greetings, or general questions that need none of the user's data. If unsure, choose 'agent'."
+    "Classify how to handle the user's latest message. "
+    "'simple' — casual chat, greetings, or questions needing none of the user's data. "
+    "'agent' — needs a single look-up or a single change to the user's tasks, goals, calendar, or memory. "
+    "'plan' — a multi-step request, or one whose steps depend on each other (do X then Y, reorganise several "
+    "things, plan the day across tasks and the calendar). "
+    "If unsure between agent and plan, choose 'plan'; if unsure whether any of the user's data is needed, "
+    "choose 'agent'."
 )
+
+PLAN_SYSTEM_PROMPT = (
+    "Break the user's request into a short ordered list of concrete steps you will carry out with your tools "
+    "(look-ups and changes). One step per real action, no filler. If it is really just one step, return that one."
+)
+
+IntakeKind = Literal["simple", "agent", "plan"]
 
 
 class IntakeRoute(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    route: Literal["simple", "agent"]
+    route: IntakeKind
+
+
+class AgentPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    steps: list[str]
 
 
 INTAKE_RESPONSE_FORMAT = LlmProviderResponseFormat(name="intake_route", schema_=IntakeRoute.model_json_schema())
+PLAN_RESPONSE_FORMAT = LlmProviderResponseFormat(name="agent_plan", schema_=AgentPlan.model_json_schema())
 
 
-async def classify_intake(latest_user_text: str) -> Literal["simple", "agent"]:
-    """One cheap low-tier structured call. Unsure maps to 'agent' (the model is told so, and a
-    validation failure after retries would propagate — the same hard-fail contract as the rest of
+async def classify_intake(latest_user_text: str) -> IntakeKind:
+    """One cheap low-tier structured call. Unsure maps to 'agent'/'plan' (the model is told so, and
+    a validation failure after retries would propagate — the same hard-fail contract as the rest of
     the structured paths)."""
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     draft = await run_with_validation_retry(
@@ -80,6 +101,22 @@ async def classify_intake(latest_user_text: str) -> Literal["simple", "agent"]:
     return draft.route
 
 
+async def plan_steps(context_messages: list[LlmMessage]) -> list[str]:
+    """Plan-and-execute (spec §3): one high-tier structured call that turns a multi-step request
+    into an ordered step list, grounded in the same assembled context the agent will run with.
+    Returns [] if the model plans nothing. Replanning is left to the ReAct loop, which re-reasons
+    each step against the tool observations it gets back."""
+    assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
+    draft = await run_with_validation_retry(
+        llm_service=service.llm_service,
+        tier="high",
+        messages=[*context_messages, LlmMessage(role="system", content=PLAN_SYSTEM_PROMPT)],
+        response_format=PLAN_RESPONSE_FORMAT,
+        validate=AgentPlan.model_validate_json,
+    )
+    return [step.strip() for step in draft.steps if step.strip()]
+
+
 async def generate_chat_reply(
     db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID
 ) -> ConversationReply:
@@ -90,10 +127,12 @@ async def generate_chat_reply(
     awaiting_pick = briefing is not None and briefing["resolved_at"] is None and bool(briefing["options"])
 
     latest = await _latest_user_text(db, user_id, conversation_id)
-    if awaiting_pick or latest is None or await classify_intake(latest) == "simple":
+    route = "simple" if awaiting_pick or latest is None else await classify_intake(latest)
+    if route == "simple":
         return await generate_conversation_reply(db, user_id, conversation_id)
 
-    outcome = await _run_agent_reply(db, user_id, conversation_id, user, briefing, latest)
+    assert latest is not None  # route is 'simple' whenever latest is None, so the agent path has text
+    outcome = await _run_agent_reply(db, user_id, conversation_id, user, briefing, latest, plan=route == "plan")
     if isinstance(outcome, AgentSuspended):
         # A write needs confirmation: persist the paused run and reply with the confirm keyboard
         # instead of an answer. The resume job (telegram/jobs.py) picks it back up on the tap.
@@ -156,10 +195,14 @@ async def _run_agent_reply(
     user: dict[str, Any] | None,
     briefing: dict[str, Any] | None,
     latest: str,
+    plan: bool = False,
 ) -> AgentResult | AgentSuspended:
     """Build the agent's initial messages from the context pipeline (slice 3) plus the reused
     memory/goals/briefing context, then run the ReAct loop with the read + write tools. Returns
-    the raw agent outcome: a plain answer, or a suspension awaiting the user's write confirmation."""
+    the raw agent outcome: a plain answer, or a suspension awaiting the user's write confirmation.
+
+    `plan=True` (a multi-step route) first makes one high-tier planning call and hands the agent
+    its step list, with a larger step budget to work through it (plan-and-execute, spec §3)."""
     conversation = await crud_conversations.get(
         db=db, id=conversation_id, user_id=user_id, schema_to_select=ConversationRead
     )
@@ -185,5 +228,21 @@ async def _run_agent_reply(
         messages.append(LlmMessage(role="system", content=format_briefing_for_chat(briefing, user)))
     messages += [LlmMessage(role=t["role"], content=t["content"]) for t in history.tail]
 
+    max_steps = DEFAULT_MAX_STEPS
+    if plan:
+        steps = await plan_steps(messages)
+        if len(steps) > 1:  # a single "step" isn't a plan — just run it
+            plan_text = "\n".join(f"{i}. {step}" for i, step in enumerate(steps, start=1))
+            messages.append(
+                LlmMessage(
+                    role="system",
+                    content=(
+                        f"Your plan for this request:\n{plan_text}\n"
+                        "Work through it in order with your tools, and adjust if a step's result changes things."
+                    ),
+                )
+            )
+            max_steps = settings.CHAT_PLAN_MAX_STEPS
+
     grants = await load_tool_grants(db, user_id)
-    return await run_agent(db, user_id, messages, AGENT_TOOLS, tier="medium", grants=grants)
+    return await run_agent(db, user_id, messages, AGENT_TOOLS, tier="medium", grants=grants, max_steps=max_steps)
