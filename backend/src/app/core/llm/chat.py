@@ -30,8 +30,10 @@ from ...schemas.tool_grant import ToolGrantRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
 from ..config import settings
 from ..goals.context import format_goals_for_chat, load_open_goals
+from ..notion.clarification import get_oldest_pending_clarification
 from . import service
 from .agent import DEFAULT_MAX_STEPS, AgentResult, AgentSuspended, run_agent
+from .agent_notion_tools import CLARIFICATION_TOOLS
 from .agent_tools import AGENT_TOOLS
 from .context import assemble_history, format_preamble, load_preferences
 from .conversation import ConversationReply, generate_conversation_reply
@@ -74,6 +76,14 @@ INTAKE_SYSTEM_PROMPT = (
 PLAN_SYSTEM_PROMPT = (
     "Break the user's request into a short ordered list of concrete steps you will carry out with your tools "
     "(look-ups and changes). One step per real action, no filler. If it is really just one step, return that one."
+)
+
+CLARIFICATION_SYSTEM_PROMPT = (
+    "You are MyPA, helping the user clarify where a specific piece of their Notion content belongs. A block from "
+    "their Notion was flagged as unclear. Use read_notion_clarification to see the actual block and the rest of "
+    "its page before you ask or answer, and go back and forth with the user as needed. Resolve it by linking the "
+    "block to one of their goals with link_notion_block_to_goal — or, if it's genuinely new, create the goal or "
+    "task first and then link it. Keep it brief and concrete."
 )
 
 IntakeKind = Literal["simple", "agent", "plan"]
@@ -131,7 +141,17 @@ async def generate_chat_reply(
     db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID
 ) -> ConversationReply:
     """The chat entry point. Returns the same `ConversationReply` shape as the one-shot reply, so
-    the Telegram caller's typed-pick handling is unchanged; the agent branch never sets a pick."""
+    the Telegram caller's typed-pick handling is unchanged; the agent branch never sets a pick. A
+    `clarification` conversation (fold #6) always runs the agent with the Notion tools."""
+    conversation = await crud_conversations.get(
+        db=db, id=conversation_id, user_id=user_id, schema_to_select=ConversationRead
+    )
+    assert conversation is not None, "conversation vanished between the user turn and the reply"
+
+    if conversation["kind"] == "clarification":
+        outcome = await _run_clarification_reply(db, user_id, conversation)
+        return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=None)
+
     user = await crud_users.get(db=db, id=user_id)
     briefing = await load_todays_briefing(db, user, datetime.now(UTC)) if user else None
     awaiting_pick = briefing is not None and briefing["resolved_at"] is None and bool(briefing["options"])
@@ -143,9 +163,21 @@ async def generate_chat_reply(
 
     assert latest is not None  # route is 'simple' whenever latest is None, so the agent path has text
     outcome = await _run_agent_reply(db, user_id, conversation_id, user, briefing, latest, plan=route == "plan")
+    return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=briefing)
+
+
+async def _finish_agent_outcome(
+    db: AsyncSession,
+    user_id: uuid_pkg.UUID,
+    conversation_id: uuid_pkg.UUID,
+    outcome: AgentResult | AgentSuspended,
+    *,
+    briefing: dict[str, Any] | None,
+) -> ConversationReply:
+    """Shared tail for every agent run: a suspension persists the paused run and replies with the
+    confirm keyboard (the resume job picks it up on the tap); a completed run is logged and its text
+    returned."""
     if isinstance(outcome, AgentSuspended):
-        # A write needs confirmation: persist the paused run and reply with the confirm keyboard
-        # instead of an answer. The resume job (telegram/jobs.py) picks it back up on the tap.
         run = await crud_agent_runs.create(
             db=db,
             object=AgentRunCreateInternal(
@@ -218,6 +250,36 @@ async def _latest_user_text(
     )
     rows = result["data"]
     return rows[0]["content"] if rows else None  # type: ignore[index]
+
+
+async def _run_clarification_reply(
+    db: AsyncSession, user_id: uuid_pkg.UUID, conversation: dict[str, Any]
+) -> AgentResult | AgentSuspended:
+    """A turn in a Notion clarification conversation (fold #6): the agent runs with the Notion
+    clarification tools on top of the normal set, seeded with which block it's resolving and the
+    user's open goals, and works the back-and-forth until the block is linked."""
+    history = await assemble_history(db, user_id, conversation)
+    messages = [LlmMessage(role="system", content=CLARIFICATION_SYSTEM_PROMPT)]
+    pending = await get_oldest_pending_clarification(db, user_id)
+    if pending:
+        messages.append(
+            LlmMessage(
+                role="system",
+                content=(
+                    f"The Notion block being clarified is on page {pending['notion_page_id']}. "
+                    "Call read_notion_clarification to read it before deciding."
+                ),
+            )
+        )
+    open_goals = await load_open_goals(db, user_id)
+    if open_goals:
+        messages.append(
+            LlmMessage(role="system", content=f"The user's open goals:\n{format_goals_for_chat(open_goals)}")
+        )
+    messages += [LlmMessage(role=t["role"], content=t["content"]) for t in history.tail]
+
+    grants = await load_tool_grants(db, user_id)
+    return await run_agent(db, user_id, messages, AGENT_TOOLS + CLARIFICATION_TOOLS, tier="medium", grants=grants)
 
 
 async def _run_agent_reply(

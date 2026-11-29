@@ -51,12 +51,12 @@ class TestProcessTelegramMessage:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.cache", new=_mock_cache_lock_available()) as mock_cache,
-            patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.crud_messages") as mock_crud,
             patch(f"{MODULE}.crud_users") as mock_users,
             patch(f"{MODULE}.crud_telegram_link") as mock_link,
             patch(
-                f"{MODULE}.resolve_target_conversation", new=AsyncMock(return_value={"id": conversation_id})
+                f"{MODULE}.resolve_target_conversation",
+                new=AsyncMock(return_value={"id": conversation_id, "kind": "user_started"}),
             ) as mock_resolve,
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()) as mock_on_sent,
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()) as mock_extract,
@@ -105,11 +105,13 @@ class TestProcessTelegramMessage:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.cache", new=_mock_cache_lock_available()),
-            patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.crud_messages") as mock_crud,
             patch(f"{MODULE}.crud_users") as mock_users,
             patch(f"{MODULE}.crud_telegram_link") as mock_link,
-            patch(f"{MODULE}.resolve_target_conversation", new=AsyncMock(return_value={"id": conversation_id})),
+            patch(
+                f"{MODULE}.resolve_target_conversation",
+                new=AsyncMock(return_value={"id": conversation_id, "kind": "user_started"}),
+            ),
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(side_effect=Exception("boom"))),
             patch(
@@ -312,11 +314,13 @@ class TestTypedBriefingPick:
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(AsyncMock())),
             patch(f"{MODULE}.cache", new=_mock_cache_lock_available()),
-            patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.crud_messages") as mock_conv,
             patch(f"{MODULE}.crud_users") as mock_users,
             patch(f"{MODULE}.crud_telegram_link") as mock_link,
-            patch(f"{MODULE}.resolve_target_conversation", new=AsyncMock(return_value={"id": conversation_id})),
+            patch(
+                f"{MODULE}.resolve_target_conversation",
+                new=AsyncMock(return_value={"id": conversation_id, "kind": "user_started"}),
+            ),
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()),
             patch(f"{MODULE}.generate_chat_reply", new=AsyncMock(return_value=reply)),

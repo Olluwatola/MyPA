@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ..core.schemas import TimestampSchema, UUIDSchema
 
-ConversationKind = Literal["daily_briefing", "user_started"]
+ConversationKind = Literal["daily_briefing", "user_started", "clarification"]
 
 
 class ConversationBase(BaseModel):

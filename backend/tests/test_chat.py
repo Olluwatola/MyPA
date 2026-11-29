@@ -67,12 +67,13 @@ class TestGenerateChatReplyRouting:
             patch(f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="oneshot"))),  # noqa: E501
             patch(f"{MODULE}._run_agent_reply", new=AsyncMock(return_value=AgentResult(text="agent answer", steps=1))),
             patch(f"{MODULE}.record_agent_decision", new=AsyncMock()),
+            patch(f"{MODULE}.crud_conversations.get", new=AsyncMock(return_value={"kind": "user_started"})),
         )
 
     @pytest.mark.asyncio
     async def test_awaiting_pick_forces_the_one_shot_path(self, mock_db):
         p = self._patches(briefing=AWAITING, route="agent")
-        with p[0], p[1], p[2], p[3] as classify, p[4] as oneshot, p[5] as agent, p[6]:
+        with p[0], p[1], p[2], p[3] as classify, p[4] as oneshot, p[5] as agent, p[6], p[7]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "oneshot"
@@ -83,7 +84,7 @@ class TestGenerateChatReplyRouting:
     @pytest.mark.asyncio
     async def test_simple_route_uses_the_one_shot_path(self, mock_db):
         p = self._patches(briefing=None, route="simple")
-        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent, p[6]:
+        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent, p[6], p[7]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "oneshot"
@@ -93,7 +94,7 @@ class TestGenerateChatReplyRouting:
     @pytest.mark.asyncio
     async def test_agent_route_runs_the_agent_and_passes_briefing_through(self, mock_db):
         p = self._patches(briefing=RESOLVED, route="agent")
-        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent, p[6] as record:
+        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent, p[6] as record, p[7]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "agent answer"
@@ -107,7 +108,7 @@ class TestGenerateChatReplyRouting:
     @pytest.mark.asyncio
     async def test_plan_route_runs_the_agent_with_planning_on(self, mock_db):
         p = self._patches(briefing=None, route="plan")
-        with p[0], p[1], p[2], p[3], p[4], p[5] as agent, p[6]:
+        with p[0], p[1], p[2], p[3], p[4], p[5] as agent, p[6], p[7]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "agent answer"
@@ -122,6 +123,7 @@ class TestGenerateChatReplySuspension:
         )
         run_id = uuid4()
         with (
+            patch(f"{MODULE}.crud_conversations.get", new=AsyncMock(return_value={"kind": "user_started"})),
             patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"first_name": "Tola"})),
             patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}._latest_user_text", new=AsyncMock(return_value="add milk")),
@@ -239,3 +241,30 @@ class TestRecordAgentDecision:
         assert obj.prompt_version == chat.AGENT_PROMPT_VERSION
         assert obj.steps == 3 and obj.verified is True
         assert obj.tools == [{"tool": "search_tasks", "ok": True}, {"tool": "create_task", "ok": False}]
+
+
+class TestClarificationConversation:
+    @pytest.mark.asyncio
+    async def test_runs_the_agent_with_notion_tools_and_skips_the_router(self, mock_db):
+        run_agent = AsyncMock(return_value=AgentResult(text="Linked it.", steps=2))
+        history = AssembledHistory(summary=None, tail=[{"role": "user", "content": "it's my redesign goal"}])
+        with (
+            patch(
+                f"{MODULE}.crud_conversations.get",
+                new=AsyncMock(return_value={"kind": "clarification", "id": uuid4()}),
+            ),
+            patch(f"{MODULE}.assemble_history", new=AsyncMock(return_value=history)),
+            patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value={"notion_page_id": "p1"})),
+            patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.load_tool_grants", new=AsyncMock(return_value=frozenset())),
+            patch(f"{MODULE}.record_agent_decision", new=AsyncMock()) as record,
+            patch(f"{MODULE}.classify_intake", new=AsyncMock()) as classify,
+            patch(f"{MODULE}.run_agent", new=run_agent),
+        ):
+            reply = await generate_chat_reply(mock_db, uuid4(), uuid4())
+
+        assert reply.text == "Linked it."
+        classify.assert_not_awaited()  # a clarification conversation always runs the agent
+        tool_names = [t.definition.name for t in run_agent.call_args.args[3]]
+        assert "read_notion_clarification" in tool_names and "link_notion_block_to_goal" in tool_names
+        record.assert_awaited_once()

@@ -1,8 +1,8 @@
-"""The narrow, Notion-specific "insufficient context" escalation (PRD §5.6 step 6) — a
-standalone simple Telegram question, explicitly NOT the general-purpose Interrupt system
-(Feature 1.11 doesn't exist yet, and this isn't a first cut of it). Reuses Feature 1.6's
-existing outbound-sending job and `build_inline_keyboard` primitive rather than building
-anything new for delivery.
+"""The narrow, Notion-specific "insufficient context" escalation (PRD §5.6 step 6). Fold #6
+(1.10.7): it no longer sends a one-shot question with goal quick-pick buttons — it opens a
+**dedicated clarification conversation** (its own chat, never today's briefing chat) and asks
+there, so the chat agent and the user can go back and forth with the Notion tools until the
+block is resolved. The old one-shot resolver is gone (N-59 with it).
 """
 
 import uuid as uuid_pkg
@@ -13,12 +13,14 @@ from arq import ArqRedis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...crud.crud_goals import crud_goals
+from ...crud.crud_conversations import crud_conversations
+from ...crud.crud_messages import crud_messages
 from ...crud.crud_notion_block_sync import crud_notion_block_sync
 from ...crud.crud_telegram_link import crud_telegram_link
 from ...models.notion_block_sync import NotionBlockSync
-from ..config import settings
-from ..telegram.client import build_inline_keyboard
+from ...schemas.conversation import ConversationCreateInternal, ConversationRead
+from ...schemas.message import MessageCreateInternal
+from ..chat.routing import on_conversation_selected
 
 
 async def get_oldest_pending_clarification(db: AsyncSession, user_id: uuid_pkg.UUID) -> dict[str, Any] | None:
@@ -46,6 +48,11 @@ async def get_oldest_pending_clarification(db: AsyncSession, user_id: uuid_pkg.U
     }
 
 
+def _clarification_title(block_summary: str) -> str:
+    text = block_summary.strip() or "Notion block"
+    return f"Clarify: {text[:40]}"
+
+
 async def escalate_insufficient_context(
     db: AsyncSession,
     redis: ArqRedis,
@@ -53,9 +60,11 @@ async def escalate_insufficient_context(
     notion_block_sync_id: uuid_pkg.UUID,
     block_summary: str,
 ) -> None:
-    """Always persists the "already asked" flag first, regardless of channel
-    availability — this is what stops stage 3 from firing a second clarifying interrupt
-    on a later event while one is already outstanding (see PRD §6.5)."""
+    """Always persists the "already asked" flag first, regardless of channel availability — this is
+    what stops stage 3 from firing a second clarifying interrupt on a later event while one is
+    already outstanding (see PRD §6.5). Then (fold #6) opens a dedicated `clarification`
+    conversation, posts the opening question there, and makes it the Telegram active head so the
+    user's reply routes to it and the chat agent resolves it with the Notion tools."""
     await crud_notion_block_sync.update(
         db=db, object={"clarification_requested_at": datetime.now(UTC)}, id=notion_block_sync_id
     )
@@ -67,23 +76,29 @@ async def escalate_insufficient_context(
         # Telegram link appears.
         return
 
-    goals_result = await crud_goals.get_multi(
+    conversation = await crud_conversations.create(
         db=db,
-        user_id=user_id,
-        status="open",
-        is_deleted=False,
-        limit=settings.NOTION_CLARIFICATION_CANDIDATE_GOAL_LIMIT,
+        object=ConversationCreateInternal(
+            user_id=user_id, kind="clarification", title=_clarification_title(block_summary)
+        ),
+        schema_to_select=ConversationRead,
     )
-    candidate_goals: list[dict[str, Any]] = list(goals_result["data"])
-
     question = (
-        f'I found this in your Notion page: "{block_summary}". Which goal does this belong to? '
-        "Reply with the goal name, or describe it if it's something new."
+        f'I found this in your Notion page: "{block_summary}". Which of your goals does it belong to, or is it '
+        "something new? Reply here — I can pull up the page if that helps."
     )
-    keyboard = (
-        build_inline_keyboard([[(goal["title"], f"notion_goal:{goal['id']}") for goal in candidate_goals]])
-        if candidate_goals
-        else None
+    await crud_messages.create(
+        db=db,
+        object=MessageCreateInternal(
+            user_id=user_id,
+            conversation_id=conversation["id"],
+            role="assistant",
+            type="text",
+            channel="telegram",
+            content=question,
+        ),
     )
-
-    await redis.enqueue_job("send_telegram_message", link["telegram_chat_id"], question, keyboard)
+    # Make the clarification chat the active head so the reply routes there (not today's chat).
+    await on_conversation_selected(db, link["id"], conversation["id"])
+    await db.commit()
+    await redis.enqueue_job("send_telegram_message", link["telegram_chat_id"], question)

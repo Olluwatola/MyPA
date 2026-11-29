@@ -38,7 +38,7 @@ class Conversation(Base, UUIDMixin, TimestampMixin):
     )
 
     user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"))
-    kind: Mapped[str] = mapped_column(String(20))  # daily_briefing | user_started
+    kind: Mapped[str] = mapped_column(String(20))  # daily_briefing | user_started | clarification
     # daily: the local date (ISO); user-started: auto from the first message, renameable (N-54).
     title: Mapped[str] = mapped_column(String(200))
     # Set at creation (= created_at) and bumped on every new message; the list orders by it.
