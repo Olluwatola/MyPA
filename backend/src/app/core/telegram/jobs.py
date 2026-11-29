@@ -9,19 +9,25 @@ from typing import Any
 import httpx
 from arq import Retry
 
+from ...crud.crud_agent_runs import crud_agent_runs
 from ...crud.crud_goals import crud_goals
 from ...crud.crud_messages import crud_messages
 from ...crud.crud_notion_block_sync import crud_notion_block_sync
 from ...crud.crud_telegram_link import crud_telegram_link
+from ...crud.crud_tool_grants import crud_tool_grants
 from ...crud.crud_users import crud_users
+from ...schemas.agent_run import AgentRunRead
 from ...schemas.message import MessageCreateInternal, MessageRead
+from ...schemas.tool_grant import ToolGrantCreateInternal
 from ..briefing.context import option_label
 from ..briefing.picks import CALLBACK_PREFIX, apply_typed_pick, parse_briefing_callback, record_briefing_pick
 from ..chat.routing import on_user_sent, resolve_target_conversation
 from ..config import settings
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
-from ..llm.chat import generate_chat_reply
+from ..llm.agent import AgentSuspended, resume_agent
+from ..llm.agent_tools import AGENT_TOOLS
+from ..llm.chat import AGENT_CONFIRM_PREFIX, confirm_keyboard, generate_chat_reply, load_tool_grants
 from ..llm.extraction import run_memory_extraction_pipeline
 from ..llm.notion_clarification_resolution import resolve_clarification_reply
 from ..logger import logging
@@ -145,7 +151,9 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
             )  # NOT extracted — matches the precedent of not running extraction on content
             #    that structurally can't contain the user's own commitments.
 
-            await ctx["redis"].enqueue_job("send_telegram_message", chat_id, reply_text)
+            # `reply_markup` is set only when the agent needs the user to confirm a write
+            # (slice 5); the confirm keyboard's taps resume the run via process_telegram_callback.
+            await ctx["redis"].enqueue_job("send_telegram_message", chat_id, reply_text, reply.reply_markup)
     finally:
         await cache.client.delete(lock_key)
 
@@ -253,6 +261,9 @@ async def process_telegram_callback(
     if data.startswith(CALLBACK_PREFIX):
         await _handle_briefing_callback(user_id, callback_query_id, data, ctx["redis"])
         return
+    if data.startswith(AGENT_CONFIRM_PREFIX):
+        await _handle_agent_confirm(ctx, user_id, chat_id, callback_query_id, data)
+        return
     if data.startswith(NAV_PREFIX):
         await handle_nav_callback(ctx, user_id, chat_id, callback_query_id, data)
         return
@@ -287,6 +298,92 @@ async def process_telegram_callback(
         )
         await crud_notion_block_sync.update(db=db, object={"clarification_requested_at": None}, id=pending["id"])
         await ctx["redis"].enqueue_job("send_telegram_message", chat_id, CLARIFICATION_CONFIRMATION_MESSAGE)
+
+
+AGENT_CONFIRM_TOASTS = {"y": "On it…", "a": "Always — on it…", "n": "Okay, skipping that."}
+
+
+def _parse_agent_confirm(data: str) -> tuple[uuid_pkg.UUID, str] | None:
+    """`agr:<agent_run id>:<y|n|a>`."""
+    run_part, _, decision = data.removeprefix(AGENT_CONFIRM_PREFIX).rpartition(":")
+    if decision not in ("y", "n", "a"):
+        return None
+    try:
+        return uuid_pkg.UUID(run_part), decision
+    except ValueError:
+        return None
+
+
+async def _handle_agent_confirm(
+    ctx: dict[str, Any], user_id: str, chat_id: int, callback_query_id: str, data: str
+) -> None:
+    """A tap on a write-confirm keyboard. The resume runs the LLM loop (slow), so it is handed to
+    its own job rather than run inline on the callback — the tap is just acknowledged here."""
+    parsed = _parse_agent_confirm(data)
+    if parsed is None:
+        await telegram_answer_callback_query(callback_query_id)
+        return
+    run_id, decision = parsed
+    await telegram_answer_callback_query(callback_query_id, AGENT_CONFIRM_TOASTS[decision])
+    await ctx["redis"].enqueue_job("resume_agent_run", user_id, chat_id, str(run_id), decision)
+
+
+async def _grant_tool(db: Any, user_id: uuid_pkg.UUID, tool_name: str) -> None:
+    """Idempotent — `UNIQUE(user_id, tool_name)` also guards it, but checking first avoids a
+    noisy integrity error when "Always" is tapped twice for the same tool."""
+    existing = await crud_tool_grants.get(db=db, user_id=user_id, tool_name=tool_name)
+    if not existing:
+        await crud_tool_grants.create(db=db, object=ToolGrantCreateInternal(user_id=user_id, tool_name=tool_name))
+
+
+async def resume_agent_run(ctx: dict[str, Any], user_id: str, chat_id: int, run_id: str, decision: str) -> None:
+    """Resume a suspended agent run after a confirm tap (plan §3.1). Loads the paused run,
+    executes or skips the pending write, and continues the loop — which either answers (store +
+    send), or suspends again on the next write (re-persist + a fresh confirm keyboard). Claiming
+    the run (`awaiting_confirmation` -> `running`) makes a double-tap a no-op."""
+    user_uuid = uuid_pkg.UUID(user_id)
+    run_uuid = uuid_pkg.UUID(run_id)
+    async with local_session() as db:
+        run = await crud_agent_runs.get(db=db, id=run_uuid, user_id=user_uuid, schema_to_select=AgentRunRead)
+        if not run or run["status"] != "awaiting_confirmation":
+            return  # already resumed, or the run is gone — the tap is idempotent
+        await crud_agent_runs.update(db=db, object={"status": "running"}, id=run_uuid)
+        await db.commit()
+
+        state = run["state"]
+        conversation_id = run["conversation_id"]
+        pending_tool = state["remaining_calls"][0]["name"]
+        grants = await load_tool_grants(db, user_uuid)
+        if decision == "a":
+            await _grant_tool(db, user_uuid, pending_tool)
+            await db.commit()
+            grants = grants | {pending_tool}
+
+        agent_decision = "skip" if decision == "n" else "run"
+        outcome = await resume_agent(db, user_uuid, state, agent_decision, AGENT_TOOLS, grants)
+
+        if isinstance(outcome, AgentSuspended):
+            await crud_agent_runs.update(
+                db=db, object={"status": "awaiting_confirmation", "state": outcome.state}, id=run_uuid
+            )
+            text, markup = outcome.label, confirm_keyboard(run_uuid)
+        else:
+            await crud_agent_runs.update(db=db, object={"status": "done"}, id=run_uuid)
+            text, markup = outcome.text, None
+
+        await crud_messages.create(
+            db=db,
+            object=MessageCreateInternal(
+                user_id=user_uuid,
+                conversation_id=conversation_id,
+                role="assistant",
+                type="text",
+                channel="telegram",
+                content=text,
+            ),
+        )
+        await db.commit()
+    await ctx["redis"].enqueue_job("send_telegram_message", chat_id, text, markup)
 
 
 async def send_telegram_message(

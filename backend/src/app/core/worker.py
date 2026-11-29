@@ -35,13 +35,22 @@ from .notion.completion_sync import sync_status_to_notion
 from .notion.jobs import process_notion_content_updated, reconcile_notion_pages, run_notion_initial_extraction
 from .setup import build_llm_service
 from .tasks.jobs import TASK_FIELD_GUESS_MAX_TRIES, guess_task_fields
-from .telegram.jobs import process_telegram_callback, process_telegram_message, send_telegram_message
+from .telegram.jobs import (
+    process_telegram_callback,
+    process_telegram_message,
+    resume_agent_run,
+    send_telegram_message,
+)
 from .telegram.navigation import process_telegram_command
+from .utils import queue
 
 
 async def on_startup(ctx: dict[str, Any]) -> None:
     build_llm_service()
     await init_embedding_model()
+    # Let worker-side code enqueue follow-on jobs the way the API does (e.g. an agent write tool
+    # pushing a task/goal status change to Notion). ARQ sets ctx["redis"] before on_startup runs.
+    queue.pool = ctx["redis"]
 
 
 class WorkerSettings:
@@ -65,6 +74,9 @@ class WorkerSettings:
         # of max_tries, so this does not reopen the door to duplicate side effects.
         func(process_telegram_message, max_tries=5),
         func(process_telegram_callback, max_tries=5),
+        # A failed resume propagates uncaught (ARQ won't retry it) rather than risk re-running a
+        # just-executed write — same single-attempt contract as process_telegram_message.
+        func(resume_agent_run, max_tries=1),
         func(process_telegram_command, max_tries=3),
         # Chunked, potentially many parallel LLM calls per page — a generous timeout
         # relative to the other Notion jobs (see core/notion/initial_extraction.py).

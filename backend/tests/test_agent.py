@@ -2,12 +2,12 @@
 feeds observations (and handler errors) back, records the calls made, and falls back to a
 final no-tools call when the step budget is exhausted."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 
-from src.app.core.llm.agent import Tool, run_agent
+from src.app.core.llm.agent import AgentResult, AgentSuspended, Tool, resume_agent, run_agent
 from src.app.core.llm.provider import LlmCompletionResult, LlmMessage, LlmUsage, ToolCall, ToolDefinition
 
 MODULE = "src.app.core.llm.agent"
@@ -16,6 +16,13 @@ MODULE = "src.app.core.llm.agent"
 def _tool(handler) -> Tool:
     definition = ToolDefinition(name="search_tasks", description="d", parameters={"type": "object", "properties": {}})
     return Tool(definition=definition, handler=handler)
+
+
+def _write_tool(handler, name: str = "create_task") -> Tool:
+    definition = ToolDefinition(name=name, description="d", parameters={"type": "object", "properties": {}})
+    return Tool(
+        definition=definition, handler=handler, writes=True, confirm_label=lambda a: f"Create {a.get('title')}?"
+    )
 
 
 def _tool_use(calls: list[ToolCall]) -> LlmCompletionResult:
@@ -117,3 +124,72 @@ class TestRunAgent:
         assert result.text == "just chatting"
         assert result.tool_calls == []
         assert svc.complete.call_count == 1
+
+
+class TestWriteConfirmGuardrail:
+    @pytest.mark.asyncio
+    async def test_ungranted_write_suspends_without_running_the_handler(self, mock_db):
+        handler = AsyncMock(return_value="created")
+        calls = [ToolCall(id="w1", name="create_task", arguments={"title": "Milk"})]
+        svc = _service([_tool_use(calls)])  # suspends before any further model call
+
+        msgs = [LlmMessage(role="user", content="add milk")]
+        with patch(f"{MODULE}.service.llm_service", svc):
+            out = await run_agent(mock_db, uuid4(), msgs, [_write_tool(handler)])
+
+        assert isinstance(out, AgentSuspended)
+        assert out.tool_name == "create_task"
+        assert out.label == "Create Milk?"
+        assert out.state["remaining_calls"][0]["name"] == "create_task"
+        handler.assert_not_awaited()
+        assert svc.complete.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_granted_write_runs_inline(self, mock_db):
+        handler = AsyncMock(return_value="created task Milk")
+        calls = [ToolCall(id="w1", name="create_task", arguments={"title": "Milk"})]
+        svc = _service([_tool_use(calls), _final("done, added milk")])
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            out = await run_agent(
+                mock_db, uuid4(), [LlmMessage(role="user", content="add milk")], [_write_tool(handler)],
+                grants=frozenset({"create_task"}),
+            )
+
+        assert isinstance(out, AgentResult)
+        assert out.text == "done, added milk"
+        handler.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_resume_run_executes_the_pending_write_then_continues(self, mock_db):
+        handler = AsyncMock(return_value="created task Milk")
+        calls = [ToolCall(id="w1", name="create_task", arguments={"title": "Milk"})]
+        svc = _service([_tool_use(calls), _final("all set")])
+        tool = _write_tool(handler)
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            suspended = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="add milk")], [tool])
+            assert isinstance(suspended, AgentSuspended)
+            result = await resume_agent(mock_db, uuid4(), suspended.state, "run", [tool])
+
+        assert isinstance(result, AgentResult)
+        assert result.text == "all set"
+        handler.assert_awaited_once_with(mock_db, ANY, {"title": "Milk"})
+        final_msgs = svc.complete.call_args_list[-1].kwargs["messages"]
+        assert any(m.role == "tool" and m.content == "created task Milk" for m in final_msgs)
+
+    @pytest.mark.asyncio
+    async def test_resume_skip_feeds_a_declined_observation(self, mock_db):
+        handler = AsyncMock(return_value="created")
+        calls = [ToolCall(id="w1", name="create_task", arguments={"title": "Milk"})]
+        svc = _service([_tool_use(calls), _final("okay, left it")])
+        tool = _write_tool(handler)
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            suspended = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="add milk")], [tool])
+            result = await resume_agent(mock_db, uuid4(), suspended.state, "skip", [tool])
+
+        assert isinstance(result, AgentResult)
+        handler.assert_not_awaited()
+        final_msgs = svc.complete.call_args_list[-1].kwargs["messages"]
+        assert any(m.role == "tool" and "declined to run 'create_task'" in m.content for m in final_msgs)

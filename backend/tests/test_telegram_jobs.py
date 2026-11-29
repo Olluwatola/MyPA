@@ -5,13 +5,14 @@ source, an extraction failure doesn't block the reply) and `send_telegram_messag
 increments/sets the health columns and retries; success resets them)."""
 
 from datetime import datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import httpx
 import pytest
 from arq import Retry
 from uuid6 import uuid7
 
+from src.app.core.llm.agent import AgentResult, AgentSuspended
 from src.app.core.llm.conversation import ConversationReply
 from src.app.core.telegram import jobs
 from src.app.schemas.message import BriefingPickDraft
@@ -96,7 +97,7 @@ class TestProcessTelegramMessage:
             embed=True,
         )
         mock_reply.assert_called_once_with(mock_db, user_id, conversation_id)
-        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "a reply")
+        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "a reply", None)
 
     @pytest.mark.asyncio
     async def test_extraction_failure_does_not_block_reply(self, mock_db):
@@ -123,7 +124,7 @@ class TestProcessTelegramMessage:
             await jobs.process_telegram_message(ctx, str(user_id), 42, "hello there")
 
         mock_reply.assert_called_once()
-        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "a reply")
+        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "a reply", None)
 
     @pytest.mark.asyncio
     async def test_lock_contention_defers_without_touching_db(self, mock_db):
@@ -339,7 +340,9 @@ class TestTypedBriefingPick:
         assert args[2] is briefing and args[3] is pick
         assert kwargs == {"user_text": "deadline one please", "channel": "telegram"}
         assert mock_conv.create.call_count == 2
-        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "Good call — start the intro.")
+        ctx["redis"].enqueue_job.assert_called_once_with(
+            "send_telegram_message", 42, "Good call — start the intro.", None
+        )
 
     @pytest.mark.asyncio
     async def test_failed_pick_save_still_replies(self):
@@ -348,7 +351,7 @@ class TestTypedBriefingPick:
         )
         _, mock_conv, ctx = await self._message(reply, apply_side_effect=RuntimeError("db"))
         assert mock_conv.create.call_count == 2
-        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "Ok!")
+        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "Ok!", None)
 
     @pytest.mark.asyncio
     async def test_no_pick_means_no_save(self):
@@ -362,3 +365,87 @@ class TestNavCallbackRouting:
         with patch(f"{MODULE}.handle_nav_callback", new=AsyncMock()) as mock_nav:
             await jobs.process_telegram_callback({"redis": AsyncMock()}, str(uuid7()), 42, "cq-1", "chats:page:0")
         mock_nav.assert_awaited_once()
+
+
+def _awaiting_run(user_id, conversation_id, tool="create_task") -> dict:
+    return {
+        "id": uuid7(),
+        "user_id": user_id,
+        "conversation_id": conversation_id,
+        "status": "awaiting_confirmation",
+        "state": {"remaining_calls": [{"name": tool}]},
+    }
+
+
+class TestAgentConfirm:
+    @pytest.mark.asyncio
+    async def test_confirm_tap_answers_and_enqueues_the_resume_job(self):
+        run_id = uuid7()
+        with patch(f"{MODULE}.telegram_answer_callback_query", new=AsyncMock()) as answer:
+            redis = AsyncMock()
+            await jobs.process_telegram_callback({"redis": redis}, str(uuid7()), 42, "cq-1", f"agr:{run_id}:y")
+        answer.assert_awaited_once()
+        redis.enqueue_job.assert_awaited_once_with("resume_agent_run", ANY, 42, str(run_id), "y")
+
+    @pytest.mark.asyncio
+    async def test_malformed_confirm_is_just_answered(self):
+        with patch(f"{MODULE}.telegram_answer_callback_query", new=AsyncMock()) as answer:
+            redis = AsyncMock()
+            await jobs.process_telegram_callback({"redis": redis}, str(uuid7()), 42, "cq-1", "agr:not-a-uuid:y")
+        answer.assert_awaited_once_with("cq-1")
+        redis.enqueue_job.assert_not_awaited()
+
+    async def _resume(self, decision, outcome, mock_db, run=None):
+        run = run or _awaiting_run(uuid7(), uuid7())
+        with (
+            patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
+            patch(f"{MODULE}.crud_agent_runs") as runs,
+            patch(f"{MODULE}.crud_messages") as msgs,
+            patch(f"{MODULE}.load_tool_grants", new=AsyncMock(return_value=frozenset())),
+            patch(f"{MODULE}.resume_agent", new=AsyncMock(return_value=outcome)) as resume,
+            patch(f"{MODULE}._grant_tool", new=AsyncMock()) as grant,
+            patch(f"{MODULE}.confirm_keyboard", return_value={"kb": 1}),
+        ):
+            runs.get = AsyncMock(return_value=run)
+            runs.update = AsyncMock()
+            msgs.create = AsyncMock()
+            redis = AsyncMock()
+            await jobs.resume_agent_run({"redis": redis}, str(run["user_id"]), 42, str(run["id"]), decision)
+        return runs, msgs, resume, grant, redis
+
+    @pytest.mark.asyncio
+    async def test_yes_runs_the_write_stores_the_answer_and_sends(self, mock_db):
+        runs, msgs, resume, grant, redis = await self._resume("y", AgentResult(text="Added it.", steps=2), mock_db)
+        grant.assert_not_awaited()
+        assert resume.call_args.args[3] == "run"
+        assert runs.update.call_args_list[-1].kwargs["object"] == {"status": "done"}
+        assert msgs.create.call_args.kwargs["object"].content == "Added it."
+        redis.enqueue_job.assert_awaited_once_with("send_telegram_message", 42, "Added it.", None)
+
+    @pytest.mark.asyncio
+    async def test_no_skips_the_write(self, mock_db):
+        _, _, resume, grant, _ = await self._resume("n", AgentResult(text="Left it.", steps=2), mock_db)
+        assert resume.call_args.args[3] == "skip"
+        grant.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_always_grants_the_tool_then_runs(self, mock_db):
+        _, _, resume, grant, _ = await self._resume("a", AgentResult(text="Done.", steps=2), mock_db)
+        grant.assert_awaited_once_with(mock_db, ANY, "create_task")
+        assert resume.call_args.args[3] == "run"
+
+    @pytest.mark.asyncio
+    async def test_suspending_again_re_persists_and_sends_a_new_keyboard(self, mock_db):
+        again = AgentSuspended(tool_name="create_goal", arguments={}, label="Create goal?", state={"y": 2})
+        runs, msgs, _, _, redis = await self._resume("y", again, mock_db)
+        assert runs.update.call_args_list[-1].kwargs["object"] == {"status": "awaiting_confirmation", "state": {"y": 2}}
+        assert msgs.create.call_args.kwargs["object"].content == "Create goal?"
+        redis.enqueue_job.assert_awaited_once_with("send_telegram_message", 42, "Create goal?", {"kb": 1})
+
+    @pytest.mark.asyncio
+    async def test_already_resolved_run_is_a_noop(self, mock_db):
+        run = _awaiting_run(uuid7(), uuid7()) | {"status": "running"}
+        _, msgs, resume, _, redis = await self._resume("y", AgentResult(text="x", steps=1), mock_db, run=run)
+        resume.assert_not_awaited()
+        msgs.create.assert_not_awaited()
+        redis.enqueue_job.assert_not_awaited()

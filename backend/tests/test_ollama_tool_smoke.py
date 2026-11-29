@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from src.app.core.config import settings
-from src.app.core.llm.agent import Tool, run_agent
+from src.app.core.llm.agent import AgentResult, AgentSuspended, Tool, resume_agent, run_agent
 from src.app.core.llm.provider import LlmMessage, LlmProviderCompletionRequest, ToolDefinition
 from src.app.core.llm.providers.openai_compatible_provider import OpenAiCompatibleLlmProvider
 from src.app.core.llm.service import LlmService
@@ -98,6 +98,37 @@ async def test_live_ollama_agent_react_loop():
     handler.assert_awaited()
     assert any(name == "search_tasks" for name, _ in result.tool_calls)
     assert "2" in result.text
+
+
+@pytest.mark.asyncio
+async def test_live_ollama_agent_write_suspends_then_resumes():
+    """The full confirm guardrail against a real model: a write tool suspends the run for
+    confirmation (its handler must NOT have run yet), and `resume_agent` executes it on 'run'."""
+    handler = AsyncMock(return_value="Task 'Buy milk' created.")
+    tool = Tool(
+        definition=ToolDefinition(
+            name="create_task",
+            description="Create a new task for the user.",
+            parameters={"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]},
+        ),
+        handler=handler,
+        writes=True,
+        confirm_label=lambda a: f"Create task '{a.get('title')}'?",
+    )
+    messages = [
+        LlmMessage(role="system", content="You are a helpful assistant. Use your tools to do what the user asks."),
+        LlmMessage(role="user", content="Please add a task to buy milk."),
+    ]
+
+    with patch("src.app.core.llm.agent.service.llm_service", _ollama_service()):
+        suspended = await run_agent(db=None, user_id=None, messages=messages, tools=[tool])  # type: ignore[arg-type]
+        assert isinstance(suspended, AgentSuspended)
+        assert suspended.tool_name == "create_task"
+        handler.assert_not_awaited()  # suspended BEFORE running the write
+        result = await resume_agent(db=None, user_id=None, state=suspended.state, decision="run", tools=[tool])  # type: ignore[arg-type]
+
+    handler.assert_awaited_once()
+    assert isinstance(result, AgentResult)
 
 
 @pytest.mark.asyncio

@@ -56,6 +56,10 @@ class ConversationReply:
     briefing: dict[str, Any] | None = None
     # Set only when the briefing was unanswered and the message answered it.
     briefing_pick: BriefingPickDraft | None = None
+    # A Telegram inline keyboard to attach to this reply — set by the agent's confirm guardrail
+    # when a write needs the user's OK (1.10.7 slice 5). Telegram-shaped until the in-app
+    # confirm UI arrives with F1.2; a one-shot reply never sets it.
+    reply_markup: dict[str, Any] | None = None
 
 
 async def generate_conversation_reply(

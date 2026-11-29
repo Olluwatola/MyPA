@@ -15,21 +15,27 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...crud.crud_agent_runs import crud_agent_runs
 from ...crud.crud_conversations import crud_conversations
 from ...crud.crud_messages import crud_messages
+from ...crud.crud_tool_grants import crud_tool_grants
 from ...crud.crud_users import crud_users
+from ...schemas.agent_run import AgentRunCreateInternal, AgentRunRead
 from ...schemas.conversation import ConversationRead
 from ...schemas.message import MessageRead
+from ...schemas.tool_grant import ToolGrantRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
 from ..goals.context import format_goals_for_chat, load_open_goals
 from . import service
-from .agent import run_agent
-from .agent_tools import READ_TOOLS
+from .agent import AgentResult, AgentSuspended, run_agent
+from .agent_tools import AGENT_TOOLS
 from .context import assemble_history, format_preamble, load_preferences
 from .conversation import ConversationReply, generate_conversation_reply
 from .provider import LlmMessage, LlmProviderResponseFormat
 from .retrieval import search_similar_memories
 from .validation_retry import run_with_validation_retry
+
+AGENT_CONFIRM_PREFIX = "agr:"
 
 AGENT_SYSTEM_PROMPT = (
     "You are MyPA, a helpful personal assistant chatting with the user over a messaging channel. "
@@ -84,8 +90,42 @@ async def generate_chat_reply(
     if awaiting_pick or latest is None or await classify_intake(latest) == "simple":
         return await generate_conversation_reply(db, user_id, conversation_id)
 
-    text = await _run_agent_reply(db, user_id, conversation_id, user, briefing, latest)
-    return ConversationReply(text=text, briefing=briefing)
+    outcome = await _run_agent_reply(db, user_id, conversation_id, user, briefing, latest)
+    if isinstance(outcome, AgentSuspended):
+        # A write needs confirmation: persist the paused run and reply with the confirm keyboard
+        # instead of an answer. The resume job (telegram/jobs.py) picks it back up on the tap.
+        run = await crud_agent_runs.create(
+            db=db,
+            object=AgentRunCreateInternal(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                status="awaiting_confirmation",
+                state=outcome.state,
+            ),
+            schema_to_select=AgentRunRead,
+        )
+        return ConversationReply(text=outcome.label, briefing=briefing, reply_markup=confirm_keyboard(run["id"]))
+    return ConversationReply(text=outcome.text, briefing=briefing)
+
+
+async def load_tool_grants(db: AsyncSession, user_id: uuid_pkg.UUID) -> frozenset[str]:
+    """The tool names the user has permanently granted ("♾ Always") — those write tools run
+    inline instead of suspending the run."""
+    result = await crud_tool_grants.get_multi(
+        db=db, user_id=user_id, schema_to_select=ToolGrantRead, return_total_count=False, limit=100
+    )
+    return frozenset(row["tool_name"] for row in result["data"])  # type: ignore[union-attr]
+
+
+def confirm_keyboard(run_id: uuid_pkg.UUID) -> dict[str, Any]:
+    """Telegram inline keyboard for a pending write confirmation: `agr:<run id>:<y|n|a>`
+    (~42 bytes, under Telegram's 64-byte callback limit). Telegram-shaped until F1.2."""
+    row = [
+        ("✅ Yes", f"{AGENT_CONFIRM_PREFIX}{run_id}:y"),
+        ("❌ No", f"{AGENT_CONFIRM_PREFIX}{run_id}:n"),
+        ("♾ Always", f"{AGENT_CONFIRM_PREFIX}{run_id}:a"),
+    ]
+    return {"inline_keyboard": [[{"text": text, "callback_data": data} for text, data in row]]}
 
 
 async def _latest_user_text(
@@ -113,9 +153,10 @@ async def _run_agent_reply(
     user: dict[str, Any] | None,
     briefing: dict[str, Any] | None,
     latest: str,
-) -> str:
+) -> AgentResult | AgentSuspended:
     """Build the agent's initial messages from the context pipeline (slice 3) plus the reused
-    memory/goals/briefing context, then run the ReAct loop with the read tools."""
+    memory/goals/briefing context, then run the ReAct loop with the read + write tools. Returns
+    the raw agent outcome: a plain answer, or a suspension awaiting the user's write confirmation."""
     conversation = await crud_conversations.get(
         db=db, id=conversation_id, user_id=user_id, schema_to_select=ConversationRead
     )
@@ -141,5 +182,5 @@ async def _run_agent_reply(
         messages.append(LlmMessage(role="system", content=format_briefing_for_chat(briefing, user)))
     messages += [LlmMessage(role=t["role"], content=t["content"]) for t in history.tail]
 
-    result = await run_agent(db, user_id, messages, READ_TOOLS, tier="medium")
-    return result.text
+    grants = await load_tool_grants(db, user_id)
+    return await run_agent(db, user_id, messages, AGENT_TOOLS, tier="medium", grants=grants)

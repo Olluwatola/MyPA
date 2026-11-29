@@ -1,3 +1,4 @@
+from .agent_run import AgentRun
 from .conversation import Conversation
 from .embedding import Embedding
 from .goal import Goal
@@ -12,9 +13,11 @@ from .notion_shared_page import NotionSharedPage
 from .task import Task
 from .telegram_link import TelegramLink
 from .token_blacklist import TokenBlacklist
+from .tool_grant import ToolGrant
 from .user import User
 
 __all__ = [
+    "AgentRun",
     "Conversation",
     "Embedding",
     "Goal",
@@ -29,5 +32,6 @@ __all__ = [
     "Task",
     "TelegramLink",
     "TokenBlacklist",
+    "ToolGrant",
     "User",
 ]

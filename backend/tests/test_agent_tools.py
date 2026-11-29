@@ -9,7 +9,17 @@ from uuid import uuid4
 
 import pytest
 
-from src.app.core.llm.agent_tools import _list_goals, _read_calendar, _search_memory, _search_tasks
+from src.app.core.llm.agent_tools import (
+    _complete_task,
+    _create_goal,
+    _create_task,
+    _link_task_to_goal,
+    _list_goals,
+    _read_calendar,
+    _search_memory,
+    _search_tasks,
+    _update_goal_status,
+)
 
 MODULE = "src.app.core.llm.agent_tools"
 
@@ -87,3 +97,101 @@ class TestReadCalendar:
         ):
             out = await _read_calendar(mock_db, uuid4(), {"start": "2026-12-01", "end": "2026-12-02"})
         assert out == "- Standup at 9am"
+
+
+class TestCreateTask:
+    @pytest.mark.asyncio
+    async def test_creates_with_conversation_source(self, mock_db):
+        with patch(f"{MODULE}.crud_tasks.create", new=AsyncMock(return_value={"title": "Buy milk"})) as create:
+            out = await _create_task(mock_db, uuid4(), {"title": "Buy milk", "due_date": "2026-12-05"})
+        assert "Buy milk" in out
+        obj = create.call_args.kwargs["object"]
+        assert obj.source == "conversation"
+        assert obj.due_date == date(2026, 12, 5)
+
+    @pytest.mark.asyncio
+    async def test_missing_title(self, mock_db):
+        with patch(f"{MODULE}.crud_tasks.create", new=AsyncMock()) as create:
+            out = await _create_task(mock_db, uuid4(), {})
+        assert out == "A task needs a title."
+        create.assert_not_awaited()
+
+
+class TestCompleteTask:
+    @pytest.mark.asyncio
+    async def test_unique_match_is_completed_and_synced(self, mock_db):
+        task_id = uuid4()
+        rows = {"data": [{"id": task_id, "title": "Buy milk"}]}
+        with (
+            patch(f"{MODULE}.crud_tasks.get_multi", new=AsyncMock(return_value=rows)),
+            patch(f"{MODULE}.crud_tasks.update", new=AsyncMock()) as update,
+            patch(f"{MODULE}._enqueue_status_sync", new=AsyncMock()) as sync,
+        ):
+            out = await _complete_task(mock_db, uuid4(), {"query": "milk"})
+        assert out == "Marked “Buy milk” done."
+        assert update.call_args.kwargs["object"] == {"status": "done"}
+        sync.assert_awaited_once_with("task", task_id)
+
+    @pytest.mark.asyncio
+    async def test_ambiguous_match_asks_for_disambiguation(self, mock_db):
+        rows = {"data": [{"id": uuid4(), "title": "Call Sam"}, {"id": uuid4(), "title": "Call Pat"}]}
+        with (
+            patch(f"{MODULE}.crud_tasks.get_multi", new=AsyncMock(return_value=rows)),
+            patch(f"{MODULE}.crud_tasks.update", new=AsyncMock()) as update,
+        ):
+            out = await _complete_task(mock_db, uuid4(), {"query": "call"})
+        assert "Several open tasks match" in out
+        update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_no_match(self, mock_db):
+        with patch(f"{MODULE}.crud_tasks.get_multi", new=AsyncMock(return_value={"data": []})):
+            out = await _complete_task(mock_db, uuid4(), {"query": "nope"})
+        assert out == "No open task matches “nope”."
+
+
+class TestCreateGoal:
+    @pytest.mark.asyncio
+    async def test_creates_goal(self, mock_db):
+        with patch(f"{MODULE}.crud_goals.create", new=AsyncMock(return_value={"title": "Learn Rust"})) as create:
+            out = await _create_goal(mock_db, uuid4(), {"title": "Learn Rust", "horizon": "long_term"})
+        assert "Learn Rust" in out
+        assert create.call_args.kwargs["object"].horizon == "long_term"
+
+
+class TestUpdateGoalStatus:
+    @pytest.mark.asyncio
+    async def test_sets_status_and_syncs(self, mock_db):
+        goal_id = uuid4()
+        with (
+            patch(f"{MODULE}.crud_goals.get_multi", new=AsyncMock(return_value={"data": [{"id": goal_id, "title": "Ship v1"}]})),  # noqa: E501
+            patch(f"{MODULE}.crud_goals.update", new=AsyncMock()) as update,
+            patch(f"{MODULE}._enqueue_status_sync", new=AsyncMock()) as sync,
+        ):
+            out = await _update_goal_status(mock_db, uuid4(), {"query": "ship", "status": "done"})
+        assert out == "Set goal “Ship v1” to done."
+        assert update.call_args.kwargs["object"] == {"status": "done"}
+        sync.assert_awaited_once_with("goal", goal_id)
+
+    @pytest.mark.asyncio
+    async def test_rejects_unknown_status(self, mock_db):
+        with patch(f"{MODULE}.crud_goals.get_multi", new=AsyncMock()) as get_multi:
+            out = await _update_goal_status(mock_db, uuid4(), {"query": "ship", "status": "archived"})
+        assert "Status must be one of" in out
+        get_multi.assert_not_awaited()
+
+
+class TestLinkTaskToGoal:
+    @pytest.mark.asyncio
+    async def test_links_unique_task_and_goal(self, mock_db):
+        task_id, goal_id = uuid4(), uuid4()
+        tasks = {"data": [{"id": task_id, "title": "Write tests"}]}
+        goals = {"data": [{"id": goal_id, "title": "Ship v1"}]}
+        with (
+            patch(f"{MODULE}.crud_tasks.get_multi", new=AsyncMock(return_value=tasks)),
+            patch(f"{MODULE}.crud_goals.get_multi", new=AsyncMock(return_value=goals)),
+            patch(f"{MODULE}.crud_tasks.update", new=AsyncMock()) as update,
+        ):
+            out = await _link_task_to_goal(mock_db, uuid4(), {"task_query": "tests", "goal_query": "ship"})
+        assert out == "Linked “Write tests” to goal “Ship v1”."
+        assert update.call_args.kwargs["object"] == {"goal_id": goal_id, "goal_id_manually_set": True}
