@@ -54,8 +54,10 @@ class Tool:
 class AgentResult:
     text: str
     steps: int
-    # (name, arguments) of every tool call made, in order — for tests now, the decision log later.
+    # (name, arguments) of every tool call made, in order — for tests.
     tool_calls: list[tuple[str, dict]] = field(default_factory=list)
+    # (name, ok) of every tool call, in order — the metadata the decision log stores (no args).
+    tool_outcomes: list[tuple[str, bool]] = field(default_factory=list)
     # True when the reply went through the verify-before-claim reflection pass (a write failed).
     verified: bool = False
 
@@ -88,7 +90,7 @@ async def run_agent(
     too, so the model can recover or explain rather than crashing the turn (plan §5)."""
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     return await _drive(
-        db, user_id, list(messages), tools, grants, tier, step=1, pending=[], made=[], failures=[],
+        db, user_id, list(messages), tools, grants, tier, step=1, pending=[], made=[], outcomes=[], failures=[],
         max_steps=max_steps,
     )
 
@@ -109,6 +111,7 @@ async def resume_agent(
     work = [LlmMessage.model_validate(m) for m in state["messages"]]
     pending = [ToolCall.model_validate(c) for c in state["remaining_calls"]]
     made: list[tuple[str, dict]] = [(name, args) for name, args in state["made"]]
+    outcomes: list[tuple[str, bool]] = [(name, ok) for name, ok in state.get("outcomes", [])]
     failures: list[str] = list(state.get("failures", []))
     registry = {t.definition.name: t for t in tools}
 
@@ -117,15 +120,17 @@ async def resume_agent(
     tool = registry.get(call.name)
     if decision == "run":
         observation, ok = await _run_tool(db, user_id, registry, call.name, call.arguments)
+        outcomes.append((call.name, ok))
         if tool is not None and tool.writes and not ok:
             failures.append(observation)
     else:
         observation = f"The user declined to run '{call.name}', so it was not performed."
+        outcomes.append((call.name, False))
     work.append(LlmMessage(role="tool", tool_call_id=call.id, content=observation))
 
     return await _drive(
         db, user_id, work, tools, grants, state["tier"], step=state["step"], pending=pending, made=made,
-        failures=failures, max_steps=state["max_steps"],
+        outcomes=outcomes, failures=failures, max_steps=state["max_steps"],
     )
 
 
@@ -139,6 +144,7 @@ async def _drive(
     step: int,
     pending: list[ToolCall],
     made: list[tuple[str, dict]],
+    outcomes: list[tuple[str, bool]],
     failures: list[str],
     max_steps: int,
 ) -> AgentResult | AgentSuspended:
@@ -155,11 +161,12 @@ async def _drive(
                 return AgentSuspended(
                     call.name, call.arguments,
                     tool.confirm_label(call.arguments) if tool.confirm_label else f"Run {call.name}?",
-                    _serialize(work, pending, step, tier, made, failures, max_steps), made,
+                    _serialize(work, pending, step, tier, made, outcomes, failures, max_steps), made,
                 )
             pending.pop(0)
             made.append((call.name, call.arguments))
             observation, ok = await _run_tool(db, user_id, registry, call.name, call.arguments)
+            outcomes.append((call.name, ok))
             if tool is not None and tool.writes and not ok:
                 failures.append(observation)
             work.append(LlmMessage(role="tool", tool_call_id=call.id, content=observation))
@@ -170,8 +177,8 @@ async def _drive(
         step += 1
         if result.stop_reason != "tool_use" or not result.tool_calls:
             if failures:
-                return await _verify_reply(work, result.text, failures, tier, step, made)
-            return AgentResult(text=result.text, steps=step, tool_calls=made)
+                return await _verify_reply(work, result.text, failures, tier, step, made, outcomes)
+            return AgentResult(text=result.text, steps=step, tool_calls=made, tool_outcomes=outcomes)
         work.append(LlmMessage(role="assistant", content=result.text or None, tool_calls=result.tool_calls))
         pending = list(result.tool_calls)
 
@@ -179,7 +186,9 @@ async def _drive(
     if failures:
         work.append(LlmMessage(role="system", content=_verify_note(failures)))
     final = await service.llm_service.complete(tier=tier, messages=work)
-    return AgentResult(text=final.text, steps=max_steps, tool_calls=made, verified=bool(failures))
+    return AgentResult(
+        text=final.text, steps=max_steps, tool_calls=made, tool_outcomes=outcomes, verified=bool(failures)
+    )
 
 
 def _verify_note(failures: list[str]) -> str:
@@ -193,7 +202,8 @@ def _verify_note(failures: list[str]) -> str:
 
 
 async def _verify_reply(
-    work: list[LlmMessage], draft: str, failures: list[str], tier: LlmTier, step: int, made: list[tuple[str, dict]]
+    work: list[LlmMessage], draft: str, failures: list[str], tier: LlmTier, step: int,
+    made: list[tuple[str, dict]], outcomes: list[tuple[str, bool]],
 ) -> AgentResult:
     """One light self-reflection pass (spec §5): the model re-checks its draft against the
     writes that didn't happen, so the reply can't claim a create/complete that failed."""
@@ -204,12 +214,12 @@ async def _verify_reply(
         LlmMessage(role="system", content=_verify_note(failures)),
     ]
     verified = await service.llm_service.complete(tier=tier, messages=work)
-    return AgentResult(text=verified.text, steps=step, tool_calls=made, verified=True)
+    return AgentResult(text=verified.text, steps=step, tool_calls=made, tool_outcomes=outcomes, verified=True)
 
 
 def _serialize(
     work: list[LlmMessage], pending: list[ToolCall], step: int, tier: LlmTier,
-    made: list[tuple[str, dict]], failures: list[str], max_steps: int,
+    made: list[tuple[str, dict]], outcomes: list[tuple[str, bool]], failures: list[str], max_steps: int,
 ) -> dict[str, Any]:
     return {
         "messages": [m.model_dump(mode="json") for m in work],
@@ -217,6 +227,7 @@ def _serialize(
         "step": step,
         "tier": tier,
         "made": [[name, args] for name, args in made],
+        "outcomes": [[name, ok] for name, ok in outcomes],
         "failures": failures,
         "max_steps": max_steps,
     }

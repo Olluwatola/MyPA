@@ -66,12 +66,13 @@ class TestGenerateChatReplyRouting:
             patch(f"{MODULE}.classify_intake", new=AsyncMock(return_value=route)),
             patch(f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="oneshot"))),  # noqa: E501
             patch(f"{MODULE}._run_agent_reply", new=AsyncMock(return_value=AgentResult(text="agent answer", steps=1))),
+            patch(f"{MODULE}.record_agent_decision", new=AsyncMock()),
         )
 
     @pytest.mark.asyncio
     async def test_awaiting_pick_forces_the_one_shot_path(self, mock_db):
         p = self._patches(briefing=AWAITING, route="agent")
-        with p[0], p[1], p[2], p[3] as classify, p[4] as oneshot, p[5] as agent:
+        with p[0], p[1], p[2], p[3] as classify, p[4] as oneshot, p[5] as agent, p[6]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "oneshot"
@@ -82,7 +83,7 @@ class TestGenerateChatReplyRouting:
     @pytest.mark.asyncio
     async def test_simple_route_uses_the_one_shot_path(self, mock_db):
         p = self._patches(briefing=None, route="simple")
-        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent:
+        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent, p[6]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "oneshot"
@@ -92,7 +93,7 @@ class TestGenerateChatReplyRouting:
     @pytest.mark.asyncio
     async def test_agent_route_runs_the_agent_and_passes_briefing_through(self, mock_db):
         p = self._patches(briefing=RESOLVED, route="agent")
-        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent:
+        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent, p[6] as record:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "agent answer"
@@ -100,12 +101,13 @@ class TestGenerateChatReplyRouting:
         assert result.briefing_pick is None
         agent.assert_awaited_once()
         assert agent.await_args.kwargs["plan"] is False
+        record.assert_awaited_once()  # a completed agent run is logged
         oneshot.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_plan_route_runs_the_agent_with_planning_on(self, mock_db):
         p = self._patches(briefing=None, route="plan")
-        with p[0], p[1], p[2], p[3], p[4], p[5] as agent:
+        with p[0], p[1], p[2], p[3], p[4], p[5] as agent, p[6]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "agent answer"
@@ -219,3 +221,21 @@ class TestPlanAndExecute:
 
         plan.assert_not_awaited()
         assert run_agent.call_args.kwargs["max_steps"] == DEFAULT_MAX_STEPS
+
+
+class TestRecordAgentDecision:
+    @pytest.mark.asyncio
+    async def test_writes_a_metadata_only_row(self, mock_db):
+        result = AgentResult(
+            text="ok",
+            steps=3,
+            tool_outcomes=[("search_tasks", True), ("create_task", False)],
+            verified=True,
+        )
+        with patch(f"{MODULE}.crud_ai_decision_logs.create", new=AsyncMock()) as create:
+            await chat.record_agent_decision(mock_db, uuid4(), uuid4(), result)
+
+        obj = create.call_args.kwargs["object"]
+        assert obj.prompt_version == chat.AGENT_PROMPT_VERSION
+        assert obj.steps == 3 and obj.verified is True
+        assert obj.tools == [{"tool": "search_tasks", "ok": True}, {"tool": "create_task", "ok": False}]

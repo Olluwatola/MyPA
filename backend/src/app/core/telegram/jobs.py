@@ -27,7 +27,13 @@ from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
 from ..llm.agent import AgentSuspended, resume_agent
 from ..llm.agent_tools import AGENT_TOOLS
-from ..llm.chat import AGENT_CONFIRM_PREFIX, confirm_keyboard, generate_chat_reply, load_tool_grants
+from ..llm.chat import (
+    AGENT_CONFIRM_PREFIX,
+    confirm_keyboard,
+    generate_chat_reply,
+    load_tool_grants,
+    record_agent_decision,
+)
 from ..llm.extraction import run_memory_extraction_pipeline
 from ..llm.notion_clarification_resolution import resolve_clarification_reply
 from ..logger import logging
@@ -369,6 +375,7 @@ async def resume_agent_run(ctx: dict[str, Any], user_id: str, chat_id: int, run_
             text, markup = outcome.label, confirm_keyboard(run_uuid)
         else:
             await crud_agent_runs.update(db=db, object={"status": "done"}, id=run_uuid)
+            await record_agent_decision(db, user_uuid, conversation_id, outcome)
             text, markup = outcome.text, None
 
         await crud_messages.create(

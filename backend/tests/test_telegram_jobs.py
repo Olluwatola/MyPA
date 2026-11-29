@@ -405,6 +405,7 @@ class TestAgentConfirm:
             patch(f"{MODULE}.resume_agent", new=AsyncMock(return_value=outcome)) as resume,
             patch(f"{MODULE}._grant_tool", new=AsyncMock()) as grant,
             patch(f"{MODULE}.confirm_keyboard", return_value={"kb": 1}),
+            patch(f"{MODULE}.record_agent_decision", new=AsyncMock()),
         ):
             runs.get = AsyncMock(return_value=run)
             runs.update = AsyncMock()

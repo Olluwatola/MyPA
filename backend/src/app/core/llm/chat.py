@@ -17,11 +17,13 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...crud.crud_agent_runs import crud_agent_runs
+from ...crud.crud_ai_decision_logs import crud_ai_decision_logs
 from ...crud.crud_conversations import crud_conversations
 from ...crud.crud_messages import crud_messages
 from ...crud.crud_tool_grants import crud_tool_grants
 from ...crud.crud_users import crud_users
 from ...schemas.agent_run import AgentRunCreateInternal, AgentRunRead
+from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
 from ...schemas.conversation import ConversationRead
 from ...schemas.message import MessageRead
 from ...schemas.tool_grant import ToolGrantRead
@@ -38,6 +40,11 @@ from .retrieval import search_similar_memories
 from .validation_retry import run_with_validation_retry
 
 AGENT_CONFIRM_PREFIX = "agr:"
+
+# The chat-agent's prompt + procedure version (plan §4 / D-11): bump when the agent system
+# prompt, the intake/plan/verify procedure, or the tool catalogue changes meaningfully, so every
+# agent run in `ai_decision_log` traces to the exact behaviour that produced it.
+AGENT_PROMPT_VERSION = "chat-agent@1"
 
 AGENT_SYSTEM_PROMPT = (
     "You are MyPA, a helpful personal assistant chatting with the user over a messaging channel. "
@@ -150,7 +157,29 @@ async def generate_chat_reply(
             schema_to_select=AgentRunRead,
         )
         return ConversationReply(text=outcome.label, briefing=briefing, reply_markup=confirm_keyboard(run["id"]))
+    await record_agent_decision(db, user_id, conversation_id, outcome)
     return ConversationReply(text=outcome.text, briefing=briefing)
+
+
+async def record_agent_decision(
+    db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID, result: AgentResult
+) -> None:
+    """One metadata-only `ai_decision_log` row per completed agent run (plan §6): the tools it
+    called + their outcomes, the step count, the verify flag, and the prompt version — no user
+    content. Written here for a run that finished inline, and by the resume job for a run that
+    was confirmed. (1.14 adds the token ledger; this is the basic decision trace. The refuse-at-cap
+    seam belongs to 1.11/1.14's LLM budget, not here.)"""
+    await crud_ai_decision_logs.create(
+        db=db,
+        object=AiDecisionLogCreateInternal(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            prompt_version=AGENT_PROMPT_VERSION,
+            steps=result.steps,
+            verified=result.verified,
+            tools=[{"tool": name, "ok": ok} for name, ok in result.tool_outcomes],
+        ),
+    )
 
 
 async def load_tool_grants(db: AsyncSession, user_id: uuid_pkg.UUID) -> frozenset[str]:

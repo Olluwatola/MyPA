@@ -213,6 +213,7 @@ class TestVerifyBeforeClaim:
         assert isinstance(result, AgentResult)
         assert result.verified is True
         assert result.text == "I couldn't find that task."
+        assert result.tool_outcomes == [("create_task", False)]  # recorded for the decision log
         assert svc.complete.call_count == 3
         verify_msgs = svc.complete.call_args_list[-1].kwargs["messages"]
         assert any(m.role == "assistant" and m.content == "All done, created it!" for m in verify_msgs)
@@ -233,6 +234,7 @@ class TestVerifyBeforeClaim:
         assert isinstance(result, AgentResult)
         assert result.verified is False
         assert result.text == "Done — added milk."
+        assert result.tool_outcomes == [("create_task", True)]
         assert svc.complete.call_count == 2
 
     @pytest.mark.asyncio
