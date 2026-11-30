@@ -8,6 +8,7 @@ against a real model, since the Anthropic tool path stays mock-only until a paid
 
 import os
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -138,8 +139,8 @@ async def test_live_ollama_intake_router_classifies():
     from src.app.core.llm.chat import classify_intake
 
     with patch("src.app.core.llm.chat.service.llm_service", _ollama_service()):
-        agenty = await classify_intake("What are my open tasks and when are they due?")
-        simple = await classify_intake("hey, how's it going?")
+        agenty = await classify_intake("What are my open tasks and when are they due?", uuid4())
+        simple = await classify_intake("hey, how's it going?", uuid4())
 
     assert agenty in ("agent", "plan")  # needs the user's data; 3-way router may call it either
     assert simple == "simple"
@@ -153,7 +154,8 @@ async def test_live_ollama_plan_steps_breaks_down_a_request():
 
     with patch("src.app.core.llm.chat.service.llm_service", _ollama_service()):
         steps = await plan_steps(
-            [ChatLlmMessage(role="user", content="Create a task to email Sam, then mark my 'draft report' task done.")]
+            [ChatLlmMessage(role="user", content="Create a task to email Sam, then mark my 'draft report' task done.")],
+            uuid4(),
         )
 
     assert len(steps) >= 1 and all(isinstance(s, str) and s for s in steps)

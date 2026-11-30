@@ -27,7 +27,7 @@ class TestClassifyIntake:
             patch(f"{MODULE}.service.llm_service", MagicMock()),
             patch(f"{MODULE}.run_with_validation_retry", new=AsyncMock(return_value=IntakeRoute(route="agent"))) as run,
         ):
-            route = await classify_intake("what are my tasks?")
+            route = await classify_intake("what are my tasks?", uuid4())
 
         assert route == "agent"
         assert run.call_args.kwargs["tier"] == "low"
@@ -38,7 +38,7 @@ class TestClassifyIntake:
             patch(f"{MODULE}.service.llm_service", MagicMock()),
             patch(f"{MODULE}.run_with_validation_retry", new=AsyncMock(return_value=IntakeRoute(route="plan"))),
         ):
-            route = await classify_intake("reorganise my whole week")
+            route = await classify_intake("reorganise my whole week", uuid4())
         assert route == "plan"
 
 
@@ -52,7 +52,7 @@ class TestPlanSteps:
                 new=AsyncMock(return_value=AgentPlan(steps=["Check calendar", "  ", "Reschedule task"])),
             ) as run,
         ):
-            steps = await chat.plan_steps([chat.LlmMessage(role="user", content="sort my day")])
+            steps = await chat.plan_steps([chat.LlmMessage(role="user", content="sort my day")], uuid4())
         assert steps == ["Check calendar", "Reschedule task"]
         assert run.call_args.kwargs["tier"] == "high"
 

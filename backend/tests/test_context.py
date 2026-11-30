@@ -96,7 +96,7 @@ class TestClampItem:
     @pytest.mark.asyncio
     async def test_short_item_passes_through(self):
         with patch(f"{MODULE}._complete_text", new=AsyncMock()) as summarize:
-            out = await clamp_item("short enough")
+            out = await clamp_item("short enough", uuid4())
         assert out == "short enough"
         summarize.assert_not_awaited()
 
@@ -107,7 +107,7 @@ class TestClampItem:
             patch(f"{MODULE}._complete_text", new=AsyncMock(return_value="MID")),
             patch.object(context.settings, "CHAT_MAX_ITEM_TOKENS", 5),
         ):
-            out = await clamp_item(text)
+            out = await clamp_item(text, uuid4())
         assert out.startswith("HHHH")
         assert out.endswith("TTTT")
         assert "…[MID]…" in out
