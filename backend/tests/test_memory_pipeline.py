@@ -400,3 +400,46 @@ class TestRecordJsonSerialization:
         schema = json.dumps(MemoryExtractionResult.model_json_schema())
         assert "goal_ref" in schema and "goal_link_confidence" in schema
         assert '"goal_id"' not in schema
+
+
+class TestExtractionHardening:
+    """Feature 1.10.8 slice 3: the record carries the prompt version, and overlong input is trimmed
+    from the start (keeping the recent tail) before the single extraction call."""
+
+    @pytest.mark.asyncio
+    async def test_prompt_version_is_stored_on_the_record(self, mock_db):
+        with (
+            patch.object(extraction, "call_extraction_llm", AsyncMock(return_value=make_result([]))),
+            patch.object(extraction, "embed_text", AsyncMock(return_value=[0.1] * 384)),
+            patch.object(
+                extraction.crud_memory_extraction_records, "create", AsyncMock(return_value={"id": uuid4()})
+            ) as mock_record_create,
+            patch.object(extraction.crud_embeddings, "create", AsyncMock()),
+            patch.object(extraction, "resolve_candidates", AsyncMock(side_effect=_pass_through)),
+        ):
+            await extraction.run_memory_extraction_pipeline(
+                db=mock_db, user_id=uuid4(), source_type="conversation", source_channel="in_app", content="Buy milk"
+            )
+
+        assert mock_record_create.call_args.kwargs["object"].prompt_version == extraction.EXTRACTION_PROMPT_VERSION
+
+    @pytest.mark.asyncio
+    async def test_overlong_input_is_trimmed_from_the_start(self, mock_db):
+        long_content = "OLD-" * 5000 + "RECENT-TAIL"
+        mock_call = AsyncMock(return_value=make_result([]))
+        with (
+            patch.object(extraction, "call_extraction_llm", mock_call),
+            patch.object(extraction, "embed_text", AsyncMock(return_value=[0.1] * 384)),
+            patch.object(extraction.crud_memory_extraction_records, "create", AsyncMock(return_value={"id": uuid4()})),
+            patch.object(extraction.crud_embeddings, "create", AsyncMock()),
+            patch.object(extraction, "resolve_candidates", AsyncMock(side_effect=_pass_through)),
+            patch.object(extraction.settings, "EXTRACTION_MAX_INPUT_CHARS", 20),
+        ):
+            await extraction.run_memory_extraction_pipeline(
+                db=mock_db, user_id=uuid4(), source_type="conversation", source_channel="in_app", content=long_content
+            )
+
+        sent_content = mock_call.call_args.args[1]  # call_extraction_llm(user_id, content, open_goals)
+        assert len(sent_content) == 20
+        assert sent_content == long_content[-20:]
+        assert sent_content.endswith("RECENT-TAIL")

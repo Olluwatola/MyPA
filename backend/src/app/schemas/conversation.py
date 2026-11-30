@@ -36,6 +36,7 @@ class ConversationUpdateInternal(BaseModel):
     last_activity_at: datetime | None = None
     summary: str | None = None
     summary_through_seq: int | None = None
+    extracted_through_seq: int | None = None
 
 
 class ConversationDelete(BaseModel):
@@ -49,3 +50,4 @@ class ConversationRead(TimestampSchema, ConversationBase, UUIDSchema):
     last_activity_at: datetime
     summary: str | None = None
     summary_through_seq: int | None = None
+    extracted_through_seq: int | None = None

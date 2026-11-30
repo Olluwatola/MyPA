@@ -59,7 +59,6 @@ class TestProcessTelegramMessage:
                 new=AsyncMock(return_value={"id": conversation_id, "kind": "user_started"}),
             ) as mock_resolve,
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()) as mock_on_sent,
-            patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()) as mock_extract,
             patch(
                 f"{MODULE}.generate_chat_reply", new=AsyncMock(return_value=ConversationReply(text="a reply"))
             ) as mock_reply,
@@ -88,19 +87,20 @@ class TestProcessTelegramMessage:
         assert second.role == "assistant" and second.channel == "telegram" and second.content == "a reply"
         assert second.conversation_id == conversation_id
 
-        mock_extract.assert_called_once_with(
-            db=mock_db,
-            user_id=user_id,
-            source_type="conversation",
-            source_channel="telegram",
-            content="hello there",
-            embed=True,
-        )
         mock_reply.assert_called_once_with(mock_db, user_id, conversation_id)
-        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "a reply", None)
+        # Memory extraction is enqueued (the debounce timer), not run inline, then the reply is sent.
+        ctx["redis"].enqueue_job.assert_any_call(
+            "run_conversation_extraction",
+            str(conversation_id),
+            _job_id=f"extract:{conversation_id}",
+            _defer_by=300,
+        )
+        ctx["redis"].enqueue_job.assert_any_call("send_telegram_message", 42, "a reply", None)
 
     @pytest.mark.asyncio
-    async def test_extraction_failure_does_not_block_reply(self, mock_db):
+    async def test_clarification_turn_does_not_enqueue_extraction(self, mock_db):
+        """A clarification reply resolves an existing Notion block, not the user's own commitments —
+        so it never arms the extraction debounce (same precedent as not extracting assistant text)."""
         user_id, conversation_id = uuid7(), uuid7()
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
@@ -110,10 +110,9 @@ class TestProcessTelegramMessage:
             patch(f"{MODULE}.crud_telegram_link") as mock_link,
             patch(
                 f"{MODULE}.resolve_target_conversation",
-                new=AsyncMock(return_value={"id": conversation_id, "kind": "user_started"}),
+                new=AsyncMock(return_value={"id": conversation_id, "kind": "clarification"}),
             ),
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
-            patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(side_effect=Exception("boom"))),
             patch(
                 f"{MODULE}.generate_chat_reply", new=AsyncMock(return_value=ConversationReply(text="a reply"))
             ) as mock_reply,
@@ -123,9 +122,10 @@ class TestProcessTelegramMessage:
             mock_link.get = AsyncMock(return_value={"id": uuid7()})
             ctx = {"redis": AsyncMock()}
 
-            await jobs.process_telegram_message(ctx, str(user_id), 42, "hello there")
+            await jobs.process_telegram_message(ctx, str(user_id), 42, "it belongs to my launch goal")
 
         mock_reply.assert_called_once()
+        # Only the reply send is enqueued — no extraction job for a clarification turn.
         ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "a reply", None)
 
     @pytest.mark.asyncio
@@ -322,7 +322,6 @@ class TestTypedBriefingPick:
                 new=AsyncMock(return_value={"id": conversation_id, "kind": "user_started"}),
             ),
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
-            patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()),
             patch(f"{MODULE}.generate_chat_reply", new=AsyncMock(return_value=reply)),
             patch(f"{MODULE}.apply_typed_pick", new=AsyncMock(side_effect=apply_side_effect)) as mock_apply,
         ):
@@ -344,9 +343,7 @@ class TestTypedBriefingPick:
         assert args[2] is briefing and args[3] is pick
         assert kwargs == {"user_text": "deadline one please", "channel": "telegram"}
         assert mock_conv.create.call_count == 2
-        ctx["redis"].enqueue_job.assert_called_once_with(
-            "send_telegram_message", 42, "Good call — start the intro.", None
-        )
+        ctx["redis"].enqueue_job.assert_any_call("send_telegram_message", 42, "Good call — start the intro.", None)
 
     @pytest.mark.asyncio
     async def test_failed_pick_save_still_replies(self):
@@ -355,7 +352,7 @@ class TestTypedBriefingPick:
         )
         _, mock_conv, ctx = await self._message(reply, apply_side_effect=RuntimeError("db"))
         assert mock_conv.create.call_count == 2
-        ctx["redis"].enqueue_job.assert_called_once_with("send_telegram_message", 42, "Ok!", None)
+        ctx["redis"].enqueue_job.assert_any_call("send_telegram_message", 42, "Ok!", None)
 
     @pytest.mark.asyncio
     async def test_no_pick_means_no_save(self):

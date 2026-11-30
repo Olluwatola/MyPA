@@ -20,6 +20,7 @@ from ...schemas.tool_grant import ToolGrantCreateInternal
 from ..briefing.context import option_label
 from ..briefing.picks import CALLBACK_PREFIX, apply_typed_pick, parse_briefing_callback, record_briefing_pick
 from ..chat.routing import on_user_sent, resolve_target_conversation
+from ..config import settings
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
 from ..llm.agent import AgentSuspended, resume_agent
@@ -31,8 +32,8 @@ from ..llm.chat import (
     load_tool_grants,
     record_agent_decision,
 )
-from ..llm.extraction import run_memory_extraction_pipeline
 from ..logger import logging
+from ..memory.extraction_jobs import extraction_job_id
 from ..utils import cache
 from .client import telegram_answer_callback_query, telegram_send_message
 from .navigation import NAV_PREFIX, handle_nav_callback
@@ -100,22 +101,19 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
             await on_user_sent(db, conversation_id, datetime.now(UTC), telegram_link_id=link["id"] if link else None)
             await db.commit()
 
-            # A reply in a Notion clarification chat is resolving an existing block, not stating the
-            # user's own new commitments, so it's not extracted (fold #6 — same precedent as not
-            # extracting assistant messages).
+            # Memory extraction is no longer inline (Feature 1.10.8): this turn just (re)arms the
+            # per-conversation debounce timer, and a single batch call extracts the new user turns
+            # once the chat goes quiet or hits a cap. A clarification reply resolves an existing
+            # Notion block, not the user's own new commitments, so it's never extracted (fold #6 —
+            # same precedent as assistant messages). The job itself also skips clarification, so this
+            # gate only avoids a pointless enqueue.
             if conversation["kind"] != "clarification":
-                try:
-                    await run_memory_extraction_pipeline(
-                        db=db,
-                        user_id=user_uuid,
-                        source_type="conversation",
-                        source_channel="telegram",
-                        content=text,
-                        embed=True,
-                    )
-                except Exception:
-                    logger.exception(f"Telegram message extraction failed for user {user_id}; continuing.")
-                    # A broken extraction call must never prevent the user from getting an actual reply.
+                await ctx["redis"].enqueue_job(
+                    "run_conversation_extraction",
+                    str(conversation_id),
+                    _job_id=extraction_job_id(conversation_id),
+                    _defer_by=settings.CHAT_EXTRACTION_IDLE_SECONDS,
+                )
 
             reply = await generate_chat_reply(db, user_uuid, conversation_id)
             reply_text = reply.text

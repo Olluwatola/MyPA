@@ -204,6 +204,10 @@ class MemorySettings(BaseSettings):
     #                                 swap to a different dimension needs a new migration too.
     CONFIDENCE_THRESHOLD: float = 0.7  # decided 2026-08-28, added to code for the first time here.
     MEMORY_RETRIEVAL_TOP_K: int = 5  # no PRD spec — reasonable default, tune later.
+    # Upper bound on the characters of one extraction input; longer content is trimmed from the
+    # start, keeping the most recent tail (engine-1 fix 1). ~3k tokens — headroom for a batched
+    # conversation or a long email without blowing the model's useful window. Still one call.
+    EXTRACTION_MAX_INPUT_CHARS: int = 12000
 
 
 class TaskSettings(BaseSettings):
@@ -243,6 +247,19 @@ class ChatAgentSettings(BaseSettings):
     # Step budget (model tool-rounds) for a planned multi-step agent run — higher than the
     # default single-request budget because a plan works through several tool calls (slice 7).
     CHAT_PLAN_MAX_STEPS: int = 10
+
+    # Debounced memory extraction (Feature 1.10.8). Instead of one high-tier extraction call per
+    # chat turn, a single batch call runs once a conversation goes quiet (idle) or hits a cap:
+    #   - IDLE_SECONDS: quiet gap after the last turn before the pending user turns are extracted.
+    #   - MAX_MESSAGES: unextracted user turns that force an extraction mid-chat (a non-stop chat
+    #     still gets extracted); also the per-call batch size cap.
+    #   - MAX_SESSION_SECONDS: age of the oldest unextracted user turn that forces an extraction
+    #     (a slow but never-idle trickle still gets extracted).
+    # The crash-backstop sweep cron runs every 15 min (hardcoded in core/worker.py, like the
+    # briefing scan) — it only needs to be coarser than the idle window.
+    CHAT_EXTRACTION_IDLE_SECONDS: int = 300
+    CHAT_EXTRACTION_MAX_MESSAGES: int = 30
+    CHAT_EXTRACTION_MAX_SESSION_SECONDS: int = 3600
 
 
 class BriefingSettings(BaseSettings):

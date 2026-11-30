@@ -84,6 +84,9 @@ class MemoryExtractionRecordBase(BaseModel):
     # nullable — only meaningful for source_type == "conversation"
     source_channel: Literal["in_app", "telegram"] | None = None
 
+    # The EXTRACTION_PROMPT_VERSION that produced this record (engine-1 fix 7); None for pre-1.10.8 rows.
+    prompt_version: str | None = None
+
     entities: list[ExtractedEntity] = Field(default_factory=list)
     relationships: list[ExtractedRelationship] = Field(default_factory=list)
     goals: list[ExtractedGoal] = Field(default_factory=list)

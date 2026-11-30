@@ -55,3 +55,7 @@ class Conversation(Base, UUIDMixin, TimestampMixin):
     # only summarizes the turns that have since dropped out of the tail window (incremental, bounded).
     summary: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     summary_through_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
+    # The seq of the last user turn already run through memory extraction (1.10.8). NULL = nothing
+    # extracted yet; the debounced batch job only processes user turns with a greater seq, then
+    # advances this. Same watermark pattern as `summary_through_seq`.
+    extracted_through_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)

@@ -25,10 +25,19 @@ from ...schemas.task import TaskCreateInternal
 from ..config import settings
 from ..goals.context import format_goals_for_prompt, load_open_goals, resolve_goal_link
 from ..items.dedup import goal_dedup_spec, resolve_candidates, task_dedup_spec
+from ..logger import logging
 from . import service
 from .embedding_model import embed_text
 from .provider import LlmMessage, LlmProviderResponseFormat
 from .validation_retry import run_with_validation_retry
+
+logger = logging.getLogger(__name__)
+
+# The extraction prompt + procedure version (engine-1 fix 7 / D-11): bump when SYSTEM_PROMPT, the
+# extraction schema, or the pipeline's promotion rules change meaningfully, so every stored
+# `memory_extraction_record` (and the engine's ai_decision_log row) traces to the exact behaviour
+# that produced it. Mirrors AGENT_PROMPT_VERSION in core/llm/chat.py.
+EXTRACTION_PROMPT_VERSION = "extraction@1"
 
 # Goals are auto-created only from chat and email — never calendar (decisions-log.md
 # 2026-09-24), and never from `POST /memory/ingest` with `source_type="notion"` (Notion
@@ -84,6 +93,16 @@ async def run_memory_extraction_pipeline(
     """`embed=False` skips the embedding step — used by calendar ingestion (no similarity
     search need for event content, see decisions-log.md). Every existing call site is
     unchanged by this default; only `process_calendar_webhook` passes `embed=False`."""
+    # Trim overlong input from the START, keeping the most recent tail (engine-1 fix 1 / N-52): a
+    # batched conversation or a long email can exceed the model's useful window, and the recent end
+    # carries the live commitments. Still one call — only the input is bounded.
+    if len(content) > settings.EXTRACTION_MAX_INPUT_CHARS:
+        logger.info(
+            f"Extraction input trimmed from {len(content)} to {settings.EXTRACTION_MAX_INPUT_CHARS} chars "
+            f"(source={source_type})."
+        )
+        content = content[-settings.EXTRACTION_MAX_INPUT_CHARS :]
+
     # Loaded before the call: the prompt lists them so the AI can link a task to one.
     open_goals = await load_open_goals(db, user_id)
     result = await call_extraction_llm(user_id, content, open_goals)
@@ -109,6 +128,7 @@ async def run_memory_extraction_pipeline(
                 goals=result.goals,
                 preferences=result.preferences,
                 tasks=result.tasks,
+                prompt_version=EXTRACTION_PROMPT_VERSION,
             ),
             schema_to_select=MemoryExtractionRecordRead,
             commit=False,
@@ -127,9 +147,12 @@ async def run_memory_extraction_pipeline(
         # them to a real row yet (no interrupt/confirm mechanism exists — Feature 1.11,
         # later). Confident ones go through near-duplicate dedup first (core/items/dedup.py),
         # whose fill-blank updates join this same transaction.
+        goals_promoted = 0
         if source_type in GOAL_SOURCE_TYPES:
             confident_goals = [goal for goal in result.goals if goal.confidence >= settings.CONFIDENCE_THRESHOLD]
-            for goal in await resolve_candidates(db, goal_dedup_spec(), user_id, confident_goals):
+            resolved_goals = await resolve_candidates(db, goal_dedup_spec(), user_id, confident_goals)
+            goals_promoted = len(resolved_goals)
+            for goal in resolved_goals:
                 await crud_goals.create(
                     db=db,
                     object=GoalCreateInternal(
@@ -145,7 +168,8 @@ async def run_memory_extraction_pipeline(
                 )
 
         confident = [candidate for candidate in result.tasks if candidate.confidence >= settings.CONFIDENCE_THRESHOLD]
-        for candidate in await resolve_candidates(db, task_dedup_spec(), user_id, confident):
+        resolved_tasks = await resolve_candidates(db, task_dedup_spec(), user_id, confident)
+        for candidate in resolved_tasks:
             await crud_tasks.create(
                 db=db,
                 object=TaskCreateInternal(
@@ -163,8 +187,15 @@ async def run_memory_extraction_pipeline(
                 commit=False,
             )
     except Exception:
+        logger.exception(f"Extraction pipeline failed for user {user_id} (source={source_type}).")
         await db.rollback()
         raise
 
     await db.commit()
+    goal_links = sum(1 for candidate in result.tasks if candidate.goal_id is not None)
+    logger.info(
+        f"Extraction pipeline ran for user {user_id}: source={source_type}, "
+        f"tasks {len(resolved_tasks)}/{len(result.tasks)} promoted, "
+        f"goals {goals_promoted}/{len(result.goals)} promoted, goal_links={goal_links}."
+    )
     return record

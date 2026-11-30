@@ -24,6 +24,10 @@ class MemoryExtractionRecord(Base, UUIDMixin, TimestampMixin):
     # nullable — only meaningful for source_type == "conversation" (in_app | telegram)
     source_channel: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
 
+    # The EXTRACTION_PROMPT_VERSION that produced this record (engine-1 fix 7 / D-11). Nullable:
+    # rows written before 1.10.8 have none.
+    prompt_version: Mapped[str | None] = mapped_column(String(40), nullable=True, default=None)
+
     entities: Mapped[list] = mapped_column(JSONB, default_factory=list)
     relationships: Mapped[list] = mapped_column(JSONB, default_factory=list)
     goals: Mapped[list] = mapped_column(JSONB, default_factory=list)

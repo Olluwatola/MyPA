@@ -31,6 +31,7 @@ from .integrations.jobs import (
     run_onboarding_ingestion,
 )
 from .llm.embedding_model import init_embedding_model
+from .memory.extraction_jobs import run_conversation_extraction, sweep_stale_conversation_extractions
 from .notion.completion_sync import sync_status_to_notion
 from .notion.jobs import process_notion_content_updated, reconcile_notion_pages, run_notion_initial_extraction
 from .setup import build_llm_service
@@ -83,6 +84,13 @@ class WorkerSettings:
         func(run_notion_initial_extraction, max_tries=3, timeout=1800),
         func(process_notion_content_updated, max_tries=5),
         func(sync_status_to_notion, max_tries=5),
+        # A failed extraction propagates uncaught (ARQ won't retry max_tries=1) rather than risk
+        # re-running and double-creating tasks/goals — the pipeline's dedup makes a genuine re-run
+        # (crash before the watermark advanced) safe, a blind ARQ retry of a half-committed run less so.
+        # keep_result=0 so a finished run leaves no result key to block the next turn's re-arm of the
+        # same deterministic `_job_id` (Feature 1.10.8 — the debounce depends on being able to
+        # re-enqueue right after a run completes).
+        func(run_conversation_extraction, max_tries=1, keep_result=0),
         func(guess_task_fields, max_tries=TASK_FIELD_GUESS_MAX_TRIES),
         func(guess_goal_horizon, max_tries=GOAL_HORIZON_GUESS_MAX_TRIES),
         # Raised timeout: the just-in-time Notion re-check before a briefing has no limit of
@@ -97,6 +105,9 @@ class WorkerSettings:
         # just-in-time re-check before each briefing instead (core/notion/jobs.py).
         cron(reconcile_notion_pages, hour=5, minute=0),  # daily, arbitrary time
         cron(enqueue_due_briefings, minute=set(range(0, 60, 5))),  # every 5 min
+        # Crash backstop for the debounced memory extraction (Feature 1.10.8): catches conversations
+        # whose in-flight idle timer was lost to a worker restart. Coarser than the 5-min idle window.
+        cron(sweep_stale_conversation_extractions, minute={0, 15, 30, 45}),  # every 15 min
     ]
     on_startup = on_startup
     redis_settings = RedisSettings(host=settings.REDIS_QUEUE_HOST, port=settings.REDIS_QUEUE_PORT)

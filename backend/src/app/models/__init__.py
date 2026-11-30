@@ -1,4 +1,5 @@
 from .agent_run import AgentRun
+from .ai_access_audit import AiAccessAudit
 from .ai_decision_log import AiDecisionLog
 from .conversation import Conversation
 from .embedding import Embedding
@@ -20,6 +21,7 @@ from .user import User
 
 __all__ = [
     "AgentRun",
+    "AiAccessAudit",
     "AiDecisionLog",
     "Conversation",
     "Embedding",
