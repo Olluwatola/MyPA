@@ -17,7 +17,7 @@ from uuid6 import uuid7
 from src.app.core.briefing import jobs
 from src.app.core.llm.conversation import ConversationReply
 from src.app.schemas.briefing import BriefingDirectionDraft, BriefingDraft
-from src.app.schemas.message import BriefingPayload
+from src.app.schemas.message import BriefingPayload, WhatChangedItem
 
 MODULE = "src.app.core.briefing.jobs"
 
@@ -55,7 +55,7 @@ def _today() -> str:
 
 def _draft() -> BriefingDraft:
     return BriefingDraft(
-        what_changed=["Sarah asked for the proposal by Friday."],
+        what_changed=[WhatChangedItem(text="Sarah asked for the proposal by Friday.")],
         directions=[
             BriefingDirectionDraft(label="Deadline first", detail="Finish the proposal intro first."),
             BriefingDirectionDraft(label="Momentum first", detail="Push the ClientPal landing page."),
@@ -118,15 +118,21 @@ class _BriefingRun:
 
     def __init__(self, user: dict | None, *, empty_day: bool = False, saved: dict | None = None):
         self.user = user
-        self.saved = saved if saved is not None else {"id": uuid7(), "content": "Your briefing", "options": []}
+        self.saved = saved if saved is not None else {
+            "id": uuid7(), "conversation_id": uuid7(), "content": "Your briefing", "options": []
+        }  # fmt: skip
         self.db = MagicMock()
         self.patches = {
             "local_session": patch(f"{MODULE}.local_session", new=fake_local_session(self.db)),
             "crud_users": patch(f"{MODULE}.crud_users"),
             "reconcile": patch(f"{MODULE}.reconcile_notion_for_user", new=AsyncMock(return_value=True)),
             "gather": patch(f"{MODULE}.gather_briefing_inputs", new=AsyncMock(return_value=MagicMock())),
+            "prefs": patch(f"{MODULE}.load_preferences", new=AsyncMock(return_value=[])),
+            "corrections": patch(f"{MODULE}.load_briefing_corrections", new=AsyncMock(return_value=[])),
             "empty": patch(f"{MODULE}.is_empty_day", return_value=empty_day),
             "llm": patch(f"{MODULE}.call_briefing_llm", new=AsyncMock(return_value=_draft())),
+            "reflect": patch(f"{MODULE}.reflect_briefing", new=AsyncMock(return_value=_draft())),
+            "audit": patch(f"{MODULE}.record_briefing_audit", new=AsyncMock()),
             "compose": patch(f"{MODULE}.compose_briefing", return_value=("text", _payload(), None)),
             "save": patch(f"{MODULE}._save_briefing", new=AsyncMock(return_value=self.saved)),
             "deliver": patch(f"{MODULE}._deliver_to_telegram", new=AsyncMock()),
@@ -172,7 +178,9 @@ class TestRunMorningBriefing:
         user = _due_user()
         calls: list[str] = []
         with _BriefingRun(user) as m:
-            m["save"].side_effect = lambda *a, **k: calls.append("save") or {"id": uuid7(), "options": []}
+            m["save"].side_effect = lambda *a, **k: calls.append("save") or {
+                "id": uuid7(), "conversation_id": uuid7(), "options": []
+            }  # fmt: skip
             m["deliver"].side_effect = lambda *a, **k: calls.append("deliver")
             await jobs.run_morning_briefing({"redis": AsyncMock(), "job_try": 1}, str(user["id"]), _today())
         m["reconcile"].assert_awaited_once()

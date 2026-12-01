@@ -29,12 +29,12 @@ def compose_briefing(
         return f"{heading}\n\n{EMPTY_DAY_TEXT}", payload, None
 
     options = [
-        FeedOption(id=str(number), label=direction.label, detail=direction.detail)
+        FeedOption(id=str(number), label=direction.label, detail=direction.detail, source_refs=direction.source_refs)
         for number, direction in enumerate(draft.directions, start=1)
     ]
     parts = [heading]
     if what_changed:
-        parts.append("What changed\n" + "\n".join(f"• {line}" for line in what_changed))
+        parts.append("What changed\n" + "\n".join(f"• {item.text}" for item in what_changed))
     parts.append("Directions for today\n" + "\n".join(f"{o.id}. {o.label} — {o.detail}" for o in options))
     parts.append("Tap one, or reply with your own plan.")
     return "\n\n".join(parts), payload, options

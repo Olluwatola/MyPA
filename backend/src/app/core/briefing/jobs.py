@@ -31,15 +31,19 @@ from ...crud.crud_users import crud_users
 from ...models.user import User
 from ...schemas.message import BriefingPayload, FeedOption, MessageCreateInternal, MessageRead
 from ..chat.routing import get_or_create_todays_conversation, on_conversation_selected
+from ..config import settings
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
-from ..llm.briefing import call_briefing_llm
+from ..llm.briefing import call_briefing_llm, reflect_briefing
 from ..llm.chat import generate_chat_reply
+from ..llm.context import load_preferences
 from ..logger import logging
 from ..notion.jobs import reconcile_notion_for_user
 from ..telegram.client import build_inline_keyboard
+from .audit import record_briefing_audit
 from .compose import compose_briefing
 from .context import option_label
+from .corrections import load_briefing_corrections
 from .inputs import gather_briefing_inputs, is_empty_day
 from .picks import briefing_callback_data, save_follow_up
 from .schedule import briefing_job_id, is_briefing_due, local_now_for, sent_today, user_zone
@@ -108,8 +112,17 @@ async def run_morning_briefing(ctx: dict[str, Any], user_id: str, local_date: st
 
     async with local_session() as db:
         inputs = await gather_briefing_inputs(db, user, datetime.now(UTC))
+        # The learning inputs (§2): learned preferences (shared N-60 store) + the newest
+        # non-invalidated briefing corrections, both bounded, injected into the prompt.
+        preferences = (await load_preferences(db, user_uuid))[: settings.BRIEFING_PREFERENCES_LIMIT]
+        corrections = await load_briefing_corrections(db, user_uuid)
         try:
-            draft = None if is_empty_day(inputs) else await call_briefing_llm(user_uuid, inputs)
+            if is_empty_day(inputs):
+                draft = None
+            else:
+                draft = await call_briefing_llm(user_uuid, inputs, preferences, corrections)
+                # One self-critique/revise pass over the draft (fix 2) before it's composed.
+                draft = await reflect_briefing(user_uuid, inputs, draft, preferences, corrections)
         except Exception as exc:
             logger.exception(f"Briefing LLM call failed for user {user_id} (try {job_try}).")
             raise Retry(defer=_retry_delay_seconds(job_try)) from exc
@@ -119,6 +132,10 @@ async def run_morning_briefing(ctx: dict[str, Any], user_id: str, local_date: st
         if row is None:
             logger.info(f"Briefing for user {user_id} was already sent today by another run; not saving a second.")
             return
+        # One decision-log + one access-audit row per briefing (§5). steps = draft + reflection.
+        await record_briefing_audit(
+            db, user_uuid, row["conversation_id"], steps=2 if draft else 0, verified=draft is not None
+        )
         await _deliver_to_telegram(db, ctx["redis"], user, row)
 
 

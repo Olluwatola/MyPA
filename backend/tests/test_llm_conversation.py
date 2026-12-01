@@ -136,7 +136,7 @@ def _todays_briefing(**overrides) -> dict:
     return {
         "id": uuid4(),
         "created_at": datetime(2026, 10, 7, 6, 0, tzinfo=UTC),
-        "payload": {"what_changed": ["Sarah wants the proposal by Friday."]},
+        "payload": {"what_changed": [{"text": "Sarah wants the proposal by Friday.", "source_refs": []}]},
         "options": [
             {"id": "1", "label": "Deadline first", "detail": "Finish the intro."},
             {"id": "2", "label": "Momentum first", "detail": "Push ClientPal."},

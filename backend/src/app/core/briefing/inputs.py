@@ -114,7 +114,7 @@ async def _load_changed_items(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(created since, done since) — never deleted ones."""
     cap = settings.BRIEFING_MAX_CHANGED_ITEMS
-    base = select(model.title, model.source).where(model.user_id == user_id, model.is_deleted.is_(False))
+    base = select(model.id, model.title, model.source).where(model.user_id == user_id, model.is_deleted.is_(False))
     created = await _rows(db, base.where(model.created_at >= since).order_by(model.created_at.desc()).limit(cap))
     done = await _rows(
         db,
@@ -129,13 +129,15 @@ def _event_snapshot(event: dict[str, Any], local_now: datetime) -> CalendarEvent
     start = event.get("start", {})
     end = event.get("end", {})
     title = event.get("summary") or "(no title)"
+    event_id = event.get("id")
     if not start.get("dateTime"):
-        return CalendarEventSnapshot(title=title, all_day=True)
+        return CalendarEventSnapshot(title=title, all_day=True, id=event_id)
     zone = local_now.tzinfo
     return CalendarEventSnapshot(
         title=title,
         start=datetime.fromisoformat(start["dateTime"]).astimezone(zone),
         end=datetime.fromisoformat(end["dateTime"]).astimezone(zone) if end.get("dateTime") else None,
+        id=event_id,
     )
 
 
@@ -173,7 +175,7 @@ async def _load_open_tasks(
     where = (Task.user_id == user_id, Task.status == "open", Task.is_deleted.is_(False))
     rows = await _rows(
         db,
-        select(Task.title, Task.due_date, Task.urgency, Task.effort_level, Task.source, Task.goal_id)
+        select(Task.id, Task.title, Task.due_date, Task.urgency, Task.effort_level, Task.source, Task.goal_id)
         .where(*where)
         .order_by(Task.due_date.asc().nulls_last(), Task.created_at.desc())
         .limit(cap),
@@ -213,6 +215,7 @@ async def _load_goal_activity(
         moments = [m for m in (stats.get("last_task_activity"), goal["updated_at"], goal["created_at"]) if m]
         activity.append(
             {
+                "id": goal["id"],
                 "title": goal["title"],
                 "horizon": goal["horizon"],
                 "done_recent": stats.get("done_recent", 0),

@@ -126,6 +126,7 @@ class TestApplyTypedPick:
         with (
             patch(f"{MODULE}.resolve_message", new=AsyncMock(return_value=True)) as mock_resolve,
             patch(f"{MODULE}.crud_conversations") as mock_conv,
+            patch(f"{MODULE}.capture_briefing_correction", new=AsyncMock()),
         ):
             mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             outcome = await picks.apply_typed_pick(
@@ -148,14 +149,18 @@ class TestApplyTypedPick:
         with (
             patch(f"{MODULE}.resolve_message", new=AsyncMock(return_value=True)) as mock_resolve,
             patch(f"{MODULE}.crud_conversations") as mock_conv,
+            patch(f"{MODULE}.capture_briefing_correction", new=AsyncMock()) as mock_capture,
         ):
             mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             await picks.apply_typed_pick(
                 MagicMock(), _user(), _briefing(), BriefingPickDraft(kind="own_plan"),
-                user_text="gym, then emails", channel="telegram",
+                user_text="gym, then emails, and stop surfacing standups", channel="telegram",
             )  # fmt: skip
         assert mock_resolve.call_args.kwargs["option_id"] is None
-        assert mock_resolve.call_args.kwargs["text"] == "gym, then emails"
+        assert mock_resolve.call_args.kwargs["text"] == "gym, then emails, and stop surfacing standups"
+        # An accepted typed reply is run through correction capture (§2b).
+        mock_capture.assert_awaited_once()
+        assert mock_capture.await_args.args[2] == "gym, then emails, and stop surfacing standups"
 
     @pytest.mark.asyncio
     async def test_lost_race_returns_already_answered(self):

@@ -55,7 +55,8 @@ def format_briefing_for_chat(briefing: Mapping[str, Any], user: Mapping[str, Any
     lines = [f"Today's morning briefing (sent {briefing['created_at'].astimezone(zone):%H:%M}):"]
     payload = briefing["payload"] or {}
     if payload.get("what_changed"):
-        lines.append("What changed: " + " / ".join(payload["what_changed"]))
+        # what_changed items are {text, source_refs} dicts since 1.10.11 (§3).
+        lines.append("What changed: " + " / ".join(item["text"] for item in payload["what_changed"]))
     options = briefing["options"] or []
     if options:
         lines.append("Directions:")

@@ -18,6 +18,7 @@ from ...schemas.conversation import ConversationRead
 from ...schemas.message import BriefingPickDraft, MessageChannel, MessageCreateInternal
 from ..feed.resolution import resolve_message
 from ..logger import logging
+from .corrections import capture_briefing_correction
 from .schedule import local_now_for
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,10 @@ async def apply_typed_pick(
     )
     if outcome != "accepted":
         logger.info(f"Typed briefing pick for user {user['id']} not saved: {outcome}.")
+    else:
+        # The typed reply may also carry a standing correction ("stop surfacing X", "deadlines
+        # first") — capture it so the next briefing follows it (§2b). Best-effort.
+        await capture_briefing_correction(db, user["id"], user_text)
     return outcome
 
 

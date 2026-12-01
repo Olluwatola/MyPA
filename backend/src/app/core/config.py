@@ -276,6 +276,10 @@ class BriefingSettings(BaseSettings):
     BRIEFING_MAX_OPEN_TASKS: int = 40
     # "Goal activity" = tasks done per open goal in this window (decided 2026-10-07).
     BRIEFING_GOAL_ACTIVITY_DAYS: int = 7
+    # Learning inputs (1.10.11). Learned preferences (shared N-60 store) and the newest
+    # non-invalidated briefing corrections injected into the briefing prompt — both bounded.
+    BRIEFING_PREFERENCES_LIMIT: int = 8
+    BRIEFING_CORRECTIONS_LIMIT: int = 10
 
 
 class TelegramSettings(BaseSettings):

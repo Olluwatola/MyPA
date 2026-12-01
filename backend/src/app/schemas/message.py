@@ -9,26 +9,47 @@ MessageRole = Literal["user", "assistant"]
 MessageChannel = Literal["in_app", "telegram"]
 
 
+class SourceRef(BaseModel):
+    """Grounds a briefing bullet/direction in a real item the user owns (1.10.11 §3): the frontend
+    renders it as a deep link. `id` is a str (task/goal ids are UUIDs; calendar event ids are Google
+    strings). Code validates every returned id against the ids actually passed into the call and drops
+    any the model invented — it can't reference an item the user doesn't have."""
+
+    kind: Literal["task", "goal", "event"]
+    id: str
+
+
+class WhatChangedItem(BaseModel):
+    """One `what_changed` bullet plus the real items it is based on (1.10.11 §3)."""
+
+    text: Annotated[str, Field(max_length=200)]
+    source_refs: list[SourceRef] = Field(default_factory=list)
+
+
 class FeedOption(BaseModel):
-    """One option button on a briefing/interrupt. `id` is given by code ("1", "2", …), never by the AI."""
+    """One option button on a briefing/interrupt. `id` is given by code ("1", "2", …), never by the AI.
+    `source_refs` grounds a briefing direction in the real items it names (1.10.11 §3)."""
 
     id: str
     label: str
     detail: str | None = None
+    source_refs: list[SourceRef] = Field(default_factory=list)
 
 
 class CalendarEventSnapshot(BaseModel):
     """One of today's calendar events as the briefing saw it — start/end in the user's zone, or
-    empty for an all-day event. Kept so the follow-up can use exact times."""
+    empty for an all-day event. Kept so the follow-up can use exact times. `id` (Google event id) is
+    the source ref a briefing bullet/direction cites."""
 
     title: str
     start: datetime | None = None
     end: datetime | None = None
     all_day: bool = False
+    id: str | None = None
 
 
 class BriefingPayload(BaseModel):
-    what_changed: list[str]
+    what_changed: list[WhatChangedItem]
     quiet_day: bool
     changes_since: datetime
     calendar_status: Literal["ok", "not_connected", "failed"]

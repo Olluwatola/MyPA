@@ -197,6 +197,7 @@ class TestLoadGoalActivity:
         sql = _sql(db.execute.call_args.args[0])
         assert "GROUP BY tasks.goal_id" in sql and "tasks.is_deleted IS false" in sql
         assert activity[0] == {
+            "id": active,
             "title": "Launch ClientPal",
             "horizon": "short_term",
             "done_recent": 2,

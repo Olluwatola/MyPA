@@ -6,20 +6,24 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .message import MessageRead
+from .message import MessageRead, SourceRef, WhatChangedItem
 from .user import IanaTimezone
 
 
 class BriefingDirectionDraft(BaseModel):
     label: Annotated[str, Field(min_length=2, max_length=40, description="2-4 words, e.g. 'Deadline first'")]
     detail: Annotated[str, Field(min_length=5, max_length=200, description="One sentence: what to start with and why")]
+    source_refs: list[SourceRef] = Field(
+        default_factory=list, description="The real tasks/goals/events this direction names (cite their [kind:id] tags)"
+    )
 
 
 class BriefingDraft(BaseModel):
-    """The `high`-tier briefing call's tool schema. Option ids are added by code afterwards."""
+    """The `high`-tier briefing call's tool schema. Option ids are added by code afterwards; the
+    model cites source refs by the [kind:id] tags shown in the facts, and code drops any it invents."""
 
     what_changed: Annotated[
-        list[Annotated[str, Field(max_length=200)]],
+        list[WhatChangedItem],
         Field(max_length=5, description="At most 5 short bullets on what changed that matters today"),
     ]
     directions: Annotated[
