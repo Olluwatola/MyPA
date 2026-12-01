@@ -60,6 +60,9 @@ class ConversationReply:
     # when a write needs the user's OK (1.10.7 slice 5). Telegram-shaped until the in-app
     # confirm UI arrives with F1.2; a one-shot reply never sets it.
     reply_markup: dict[str, Any] | None = None
+    # True when the reply is an `ask_user` interrupt (Feature 1.11): the typed `interrupt` message
+    # is already stored, so the Telegram caller must not also store a plain text copy.
+    interrupt: bool = False
 
 
 async def generate_conversation_reply(

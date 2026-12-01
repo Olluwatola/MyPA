@@ -54,6 +54,7 @@ class TestProcessTelegramMessage:
             patch(f"{MODULE}.crud_messages") as mock_crud,
             patch(f"{MODULE}.crud_users") as mock_users,
             patch(f"{MODULE}.crud_telegram_link") as mock_link,
+            patch(f"{MODULE}.crud_agent_runs") as mock_runs,
             patch(
                 f"{MODULE}.resolve_target_conversation",
                 new=AsyncMock(return_value={"id": conversation_id, "kind": "user_started"}),
@@ -66,6 +67,7 @@ class TestProcessTelegramMessage:
             mock_crud.create = AsyncMock()
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
             mock_link.get = AsyncMock(return_value={"id": link_id, "telegram_chat_id": 42})
+            mock_runs.get = AsyncMock(return_value=None)  # no pending ask → normal reply path
             ctx = {"redis": AsyncMock()}
 
             await jobs.process_telegram_message(ctx, str(user_id), 42, "hello there")
@@ -108,6 +110,7 @@ class TestProcessTelegramMessage:
             patch(f"{MODULE}.crud_messages") as mock_crud,
             patch(f"{MODULE}.crud_users") as mock_users,
             patch(f"{MODULE}.crud_telegram_link") as mock_link,
+            patch(f"{MODULE}.crud_agent_runs") as mock_runs,
             patch(
                 f"{MODULE}.resolve_target_conversation",
                 new=AsyncMock(return_value={"id": conversation_id, "kind": "user_started"}),
@@ -121,6 +124,7 @@ class TestProcessTelegramMessage:
             mock_crud.create = AsyncMock()
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
             mock_link.get = AsyncMock(return_value={"id": link_id, "telegram_chat_id": 42})
+            mock_runs.get = AsyncMock(return_value=None)
             ctx = {"redis": AsyncMock()}
 
             await jobs.process_telegram_message(ctx, str(user_id), 42, "hello there")
@@ -140,6 +144,7 @@ class TestProcessTelegramMessage:
             patch(f"{MODULE}.crud_messages") as mock_crud,
             patch(f"{MODULE}.crud_users") as mock_users,
             patch(f"{MODULE}.crud_telegram_link") as mock_link,
+            patch(f"{MODULE}.crud_agent_runs") as mock_runs,
             patch(
                 f"{MODULE}.resolve_target_conversation",
                 new=AsyncMock(return_value={"id": conversation_id, "kind": "clarification"}),
@@ -152,6 +157,7 @@ class TestProcessTelegramMessage:
             mock_crud.create = AsyncMock()
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
             mock_link.get = AsyncMock(return_value={"id": uuid7()})
+            mock_runs.get = AsyncMock(return_value=None)
             ctx = {"redis": AsyncMock()}
 
             await jobs.process_telegram_message(ctx, str(user_id), 42, "it belongs to my launch goal")
@@ -349,6 +355,7 @@ class TestTypedBriefingPick:
             patch(f"{MODULE}.crud_messages") as mock_conv,
             patch(f"{MODULE}.crud_users") as mock_users,
             patch(f"{MODULE}.crud_telegram_link") as mock_link,
+            patch(f"{MODULE}.crud_agent_runs") as mock_runs,
             patch(
                 f"{MODULE}.resolve_target_conversation",
                 new=AsyncMock(return_value={"id": conversation_id, "kind": "user_started"}),
@@ -360,6 +367,7 @@ class TestTypedBriefingPick:
             mock_conv.create = AsyncMock()
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
             mock_link.get = AsyncMock(return_value={"id": link_id})
+            mock_runs.get = AsyncMock(return_value=None)
             ctx = {"redis": AsyncMock()}
             await jobs.process_telegram_message(ctx, str(user_id), 42, "deadline one please")
         return mock_apply, mock_conv, ctx
@@ -451,7 +459,7 @@ class TestAgentConfirm:
     async def test_yes_runs_the_write_stores_the_answer_and_sends(self, mock_db):
         runs, msgs, resume, grant, redis = await self._resume("y", AgentResult(text="Added it.", steps=2), mock_db)
         grant.assert_not_awaited()
-        assert resume.call_args.args[3] == "run"
+        assert resume.call_args.kwargs["decision"] == "run"
         assert runs.update.call_args_list[-1].kwargs["object"] == {"status": "done"}
         assert msgs.create.call_args.kwargs["object"].content == "Added it."
         redis.enqueue_job.assert_awaited_once_with("send_telegram_message", 42, "Added it.", None)
@@ -459,14 +467,14 @@ class TestAgentConfirm:
     @pytest.mark.asyncio
     async def test_no_skips_the_write(self, mock_db):
         _, _, resume, grant, _ = await self._resume("n", AgentResult(text="Left it.", steps=2), mock_db)
-        assert resume.call_args.args[3] == "skip"
+        assert resume.call_args.kwargs["decision"] == "skip"
         grant.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_always_grants_the_tool_then_runs(self, mock_db):
         _, _, resume, grant, _ = await self._resume("a", AgentResult(text="Done.", steps=2), mock_db)
         grant.assert_awaited_once_with(mock_db, ANY, "create_task")
-        assert resume.call_args.args[3] == "run"
+        assert resume.call_args.kwargs["decision"] == "run"
 
     @pytest.mark.asyncio
     async def test_suspending_again_re_persists_and_sends_a_new_keyboard(self, mock_db):

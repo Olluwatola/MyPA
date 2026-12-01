@@ -93,10 +93,33 @@ class TestReadFeed:
 
 
 class TestFeedResponseCreate:
-    @pytest.mark.parametrize("body", [{}, {"option_id": "1", "text": "gym"}, {"text": ""}, {"extra": 1}])
-    def test_exactly_one_answer(self, body):
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {},
+            {"option_id": "1", "text": "gym"},
+            {"text": ""},
+            {"extra": 1},
+            {"option_ids": ["1"], "option_id": "2"},  # can't mix single + multi
+            {"option_ids": []},  # multi with nothing picked and no text
+        ],
+    )
+    def test_rejects_invalid_answers(self, body):
         with pytest.raises(ValidationError):
             FeedResponseCreate(**body)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"option_id": "1"},
+            {"text": "gym"},
+            {"option_ids": ["1", "2"]},  # multi-select
+            {"option_ids": [], "text": "my own answer"},  # only free text on a multi
+            {"option_ids": ["1"], "text": "and this too"},  # compose: checks + free text
+        ],
+    )
+    def test_accepts_valid_answers(self, body):
+        FeedResponseCreate(**body)
 
 
 class TestWriteFeedResponse:

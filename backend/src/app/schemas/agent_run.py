@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-AgentRunStatus = Literal["running", "awaiting_confirmation", "done"]
+AgentRunStatus = Literal["running", "awaiting_confirmation", "awaiting_answer", "done"]
 
 
 class AgentRunCreateInternal(BaseModel):

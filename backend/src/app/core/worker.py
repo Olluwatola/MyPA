@@ -39,6 +39,7 @@ from .tasks.jobs import TASK_FIELD_GUESS_MAX_TRIES, guess_task_fields
 from .telegram.jobs import (
     process_telegram_callback,
     process_telegram_message,
+    resume_agent_ask,
     resume_agent_run,
     send_telegram_message,
 )
@@ -78,6 +79,8 @@ class WorkerSettings:
         # A failed resume propagates uncaught (ARQ won't retry it) rather than risk re-running a
         # just-executed write — same single-attempt contract as process_telegram_message.
         func(resume_agent_run, max_tries=1),
+        # Same single-attempt contract as resume_agent_run — a failed ask resume propagates uncaught.
+        func(resume_agent_ask, max_tries=1),
         func(process_telegram_command, max_tries=3),
         # Chunked, potentially many parallel LLM calls per page — a generous timeout
         # relative to the other Notion jobs (see core/notion/initial_extraction.py).

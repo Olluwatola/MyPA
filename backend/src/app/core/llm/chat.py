@@ -22,10 +22,10 @@ from ...crud.crud_conversations import crud_conversations
 from ...crud.crud_messages import crud_messages
 from ...crud.crud_tool_grants import crud_tool_grants
 from ...crud.crud_users import crud_users
-from ...schemas.agent_run import AgentRunCreateInternal, AgentRunRead
+from ...schemas.agent_run import AgentRunCreateInternal, AgentRunRead, AgentRunStatus
 from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
 from ...schemas.conversation import ConversationRead
-from ...schemas.message import MessageRead
+from ...schemas.message import FeedOption, InterruptPayload, MessageCreateInternal, MessageRead
 from ...schemas.tool_grant import ToolGrantRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
 from ..config import settings
@@ -42,6 +42,7 @@ from .retrieval import search_similar_memories
 from .validation_retry import run_with_validation_retry
 
 AGENT_CONFIRM_PREFIX = "agr:"
+ASK_CALLBACK_PREFIX = "agi:"  # agent interrupt (ask_user) Telegram callbacks (Feature 1.11)
 
 # The chat-agent's prompt + procedure version (plan §4 / D-11): bump when the agent system
 # prompt, the intake/plan/verify procedure, or the tool catalogue changes meaningfully, so every
@@ -182,19 +183,64 @@ async def _finish_agent_outcome(
     confirm keyboard (the resume job picks it up on the tap); a completed run is logged and its text
     returned."""
     if isinstance(outcome, AgentSuspended):
+        status: AgentRunStatus = "awaiting_answer" if outcome.kind == "ask" else "awaiting_confirmation"
         run = await crud_agent_runs.create(
             db=db,
             object=AgentRunCreateInternal(
-                user_id=user_id,
-                conversation_id=conversation_id,
-                status="awaiting_confirmation",
-                state=outcome.state,
+                user_id=user_id, conversation_id=conversation_id, status=status, state=outcome.state
             ),
             schema_to_select=AgentRunRead,
         )
+        if outcome.kind == "ask":
+            markup = await post_interrupt(db, user_id, conversation_id, run["id"], outcome)
+            return ConversationReply(text=outcome.question, briefing=briefing, reply_markup=markup, interrupt=True)
         return ConversationReply(text=outcome.label, briefing=briefing, reply_markup=confirm_keyboard(run["id"]))
     await record_agent_decision(db, user_id, conversation_id, outcome)
     return ConversationReply(text=outcome.text, briefing=briefing)
+
+
+def ask_keyboard(run_id: uuid_pkg.UUID, options: list[FeedOption], multiselect: bool) -> dict[str, Any]:
+    """Telegram inline keyboard for an `ask_user` interrupt (Feature 1.11). Single: one button per
+    option (`agi:<run>:<id>`). Multi: a toggle per option (`agi:<run>:tog:<id>`) plus a Done button
+    (`agi:<run>:done`). ~46 bytes, under Telegram's 64-byte callback limit. Telegram-shaped until F1.3."""
+    if multiselect:
+        rows = [[{"text": o.label, "callback_data": f"{ASK_CALLBACK_PREFIX}{run_id}:tog:{o.id}"}] for o in options]
+        rows.append([{"text": "✅ Done", "callback_data": f"{ASK_CALLBACK_PREFIX}{run_id}:done"}])
+        return {"inline_keyboard": rows}
+    return {
+        "inline_keyboard": [
+            [{"text": o.label, "callback_data": f"{ASK_CALLBACK_PREFIX}{run_id}:{o.id}"}] for o in options
+        ]
+    }
+
+
+async def post_interrupt(
+    db: AsyncSession,
+    user_id: uuid_pkg.UUID,
+    conversation_id: uuid_pkg.UUID,
+    run_id: uuid_pkg.UUID,
+    outcome: AgentSuspended,
+) -> dict[str, Any]:
+    """Store the typed `interrupt` message for an ask suspension (the in-app surface + the Telegram
+    record) and return its Telegram ask keyboard. Code assigns option ids "1".."n" (FeedOption
+    convention — never the AI). shortcut: channel is 'telegram' (the only live chat entry); set it
+    from the real channel when in-app chat lands (F1.2)."""
+    options = [FeedOption(id=str(i), label=label) for i, label in enumerate(outcome.options, start=1)]
+    await crud_messages.create(
+        db=db,
+        object=MessageCreateInternal(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            role="assistant",
+            type="interrupt",
+            channel="telegram",
+            content=outcome.question,
+            options=options,
+            payload=InterruptPayload(multiselect=outcome.multiselect),
+            agent_run_id=run_id,
+        ),
+    )
+    return ask_keyboard(run_id, options, outcome.multiselect)
 
 
 async def record_agent_decision(

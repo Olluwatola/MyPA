@@ -419,5 +419,39 @@ WRITE_TOOLS: list[Tool] = [
 ]
 
 
-# What the chat agent is given: read tools run inline, write tools suspend for confirmation.
-AGENT_TOOLS: list[Tool] = READ_TOOLS + WRITE_TOOLS
+# ---------------- interrupt tool (asks the user mid-run; plan §1.11) ----------------
+
+
+async def _ask_user(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
+    """Never called: an interrupts tool suspends the run before its handler would run; the user's
+    answer becomes the observation (core/llm/agent.py)."""
+    raise RuntimeError("ask_user suspends the run — its handler is never executed.")
+
+
+ASK_USER_TOOL = Tool(
+    definition=ToolDefinition(
+        name="ask_user",
+        description=(
+            "Ask the user a structured question mid-task and wait for their answer. Use it when you need "
+            "a decision or a missing detail only the user can give. Provide `question`, a few short `options` "
+            "(up to 3 when multiselect is false, up to 9 when true), and `multiselect` (true to let them pick "
+            "several). The user can also type their own answer. The tool returns what they chose."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "question": {"type": "string"},
+                "options": {"type": "array", "items": {"type": "string"}, "description": "Short option labels."},
+                "multiselect": {"type": "boolean", "description": "Default false (pick one)."},
+            },
+            "required": ["question", "options"],
+        },
+    ),
+    handler=_ask_user,
+    interrupts=True,
+)
+
+
+# What the chat agent is given: read tools run inline, write tools suspend for confirmation,
+# ask_user suspends to collect the user's answer.
+AGENT_TOOLS: list[Tool] = READ_TOOLS + WRITE_TOOLS + [ASK_USER_TOOL]

@@ -668,7 +668,7 @@
           "onboarding"
         ],
         "summary": "Run Onboarding",
-        "description": "Same action serves the first automatic run (fired from the OAuth callback) and any\nlater resume — always regenerates and overwrites the prior suggestion set. Refused once\nonboarding is finished (re-running it from Settings is out of scope).",
+        "description": "Same action serves the first automatic run (fired from the OAuth callback) and any\nlater resume \u2014 always regenerates and overwrites the prior suggestion set. Refused once\nonboarding is finished (re-running it from Settings is out of scope).",
         "operationId": "run_onboarding_api_v1_onboarding_run_post",
         "responses": {
           "202": {
@@ -695,7 +695,7 @@
           "onboarding"
         ],
         "summary": "Get Onboarding Status",
-        "description": "`get_current_user` already returns the full raw dict including the three\nonboarding columns — no extra DB round trip needed.",
+        "description": "`get_current_user` already returns the full raw dict including the three\nonboarding columns \u2014 no extra DB round trip needed.",
         "operationId": "get_onboarding_status_api_v1_onboarding_status_get",
         "responses": {
           "200": {
@@ -722,7 +722,7 @@
           "onboarding"
         ],
         "summary": "Submit Onboarding Goals",
-        "description": "Zero items in both lists is valid (onboarding is optional per-item) — still marks\n`completed`. `memory_record_id` stays `NULL` for every suggestion-derived goal —\nsynthesis spans many extraction records, not one FK-able one.\n\nA checked suggestion the user already has a goal for is not created again (its open\nmatch gets its blanks filled instead — core/goals/onboarding.py), so the response lists\nonly newly created goals. Typed `additional_goals` are not deduped: like `POST /goals`,\nthe user typed them on purpose.\n\nAlso the wizard's \"Skip for now\": allowed while the inbox read is still `pending` (or\nfailed back to `not_started`) as long as no suggestions are checked — there are none\nto check until `ready`. A run that finishes after this leaves `completed` alone (its\nwrites are conditional on `pending` — core/integrations/jobs.py).",
+        "description": "Zero items in both lists is valid (onboarding is optional per-item) \u2014 still marks\n`completed`. `memory_record_id` stays `NULL` for every suggestion-derived goal \u2014\nsynthesis spans many extraction records, not one FK-able one.\n\nA checked suggestion the user already has a goal for is not created again (its open\nmatch gets its blanks filled instead \u2014 core/goals/onboarding.py), so the response lists\nonly newly created goals. Typed `additional_goals` are not deduped: like `POST /goals`,\nthe user typed them on purpose.\n\nAlso the wizard's \"Skip for now\": allowed while the inbox read is still `pending` (or\nfailed back to `not_started`) as long as no suggestions are checked \u2014 there are none\nto check until `ready`. A run that finishes after this leaves `completed` alone (its\nwrites are conditional on `pending` \u2014 core/integrations/jobs.py).",
         "operationId": "submit_onboarding_goals_api_v1_onboarding_goals_post",
         "requestBody": {
           "content": {
@@ -1598,7 +1598,7 @@
           "goals"
         ],
         "summary": "Read Goals",
-        "description": "`status` takes several values (`?status=open&status=paused` for an \"active goals\"\nview). Newest first — the tasks list's \"open first\" trick relies on the alphabetical\norder of two statuses and doesn't work with four. Answers `304` when the browser's\ncached copy is still current (core/utils/etag.py).",
+        "description": "`status` takes several values (`?status=open&status=paused` for an \"active goals\"\nview). Newest first \u2014 the tasks list's \"open first\" trick relies on the alphabetical\norder of two statuses and doesn't work with four. Answers `304` when the browser's\ncached copy is still current (core/utils/etag.py).",
         "operationId": "read_goals_api_v1_goals_get",
         "security": [
           {
@@ -2004,7 +2004,7 @@
           "feed"
         ],
         "summary": "Write Feed Response",
-        "description": "Answer a message with one of its option ids or free text. A message already answered\ngives `accepted: false` with the earlier answer unchanged (a double click isn't an error).\nOnly today's briefing can be answered.",
+        "description": "Answer a message with one of its option ids or free text. A message already answered\ngives `accepted: false` with the earlier answer unchanged (a double click isn't an error).\nAnswerable types: today's briefing, and a 1.11 `interrupt` (single or multi-select).",
         "operationId": "write_feed_response_api_v1_feed__message_id__response_post",
         "security": [
           {
@@ -2154,6 +2154,62 @@
           }
         ]
       }
+    },
+    "/api/v1/usage": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Read Usage",
+        "description": "`user_id` defaults to the caller. A caller may only query another user's usage if they are\na superuser \u2014 otherwise 403.",
+        "operationId": "read_usage_api_v1_usage_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageSummaryRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2170,7 +2226,7 @@
           "authorize_url"
         ],
         "title": "AuthorizeUrlRead",
-        "description": "Returned by the Google and Notion `/connect` routes. The SPA calls them with a Bearer\ntoken and then navigates to `authorize_url` itself — a 302 from a `fetch` can't be\nfollowed into a third-party consent screen."
+        "description": "Returned by the Google and Notion `/connect` routes. The SPA calls them with a Bearer\ntoken and then navigates to `authorize_url` itself \u2014 a 302 from a `fetch` can't be\nfollowed into a third-party consent screen."
       },
       "Body_login_for_access_token_api_v1_login_post": {
         "properties": {
@@ -2235,7 +2291,7 @@
         "properties": {
           "what_changed": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/WhatChangedItem"
             },
             "type": "array",
             "title": "What Changed"
@@ -2404,6 +2460,17 @@
             "type": "boolean",
             "title": "All Day",
             "default": false
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
           }
         },
         "type": "object",
@@ -2411,165 +2478,7 @@
           "title"
         ],
         "title": "CalendarEventSnapshot",
-        "description": "One of today's calendar events as the briefing saw it — start/end in the user's zone,\nor empty for an all-day event. Kept so the follow-up can use exact times."
-      },
-      "FeedMessageRead": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "seq": {
-            "type": "integer",
-            "title": "Seq"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "assistant",
-              "user"
-            ],
-            "title": "Role"
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "text",
-              "briefing",
-              "interrupt",
-              "task_confirmation",
-              "scouring_suggestion"
-            ],
-            "title": "Type"
-          },
-          "channel": {
-            "type": "string",
-            "enum": [
-              "in_app",
-              "telegram"
-            ],
-            "title": "Channel"
-          },
-          "content": {
-            "type": "string",
-            "title": "Content"
-          },
-          "payload": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/BriefingPayload"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "options": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/FeedOption"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Options"
-          },
-          "reply_to_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reply To Id"
-          },
-          "briefing_date": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Briefing Date"
-          },
-          "resolved_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolved At"
-          },
-          "resolved_option_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolved Option Id"
-          },
-          "resolved_text": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolved Text"
-          },
-          "resolved_channel": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "in_app",
-                  "telegram"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolved Channel"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "seq",
-          "role",
-          "type",
-          "channel",
-          "content",
-          "created_at"
-        ],
-        "title": "FeedMessageRead",
-        "description": "Flat resolution fields on purpose: FastCRUD selects columns by schema field name, so a\nnested `resolution` object would select nothing."
+        "description": "One of today's calendar events as the briefing saw it \u2014 start/end in the user's zone, or\nempty for an all-day event. Kept so the follow-up can use exact times. `id` (Google event id) is\nthe source ref a briefing bullet/direction cites."
       },
       "FeedOption": {
         "properties": {
@@ -2591,6 +2500,13 @@
               }
             ],
             "title": "Detail"
+          },
+          "source_refs": {
+            "items": {
+              "$ref": "#/components/schemas/SourceRef"
+            },
+            "type": "array",
+            "title": "Source Refs"
           }
         },
         "type": "object",
@@ -2599,13 +2515,13 @@
           "label"
         ],
         "title": "FeedOption",
-        "description": "One button. `id` is given by code (\"1\", \"2\", …), never by the AI."
+        "description": "One option button on a briefing/interrupt. `id` is given by code (\"1\", \"2\", \u2026), never by the AI.\n`source_refs` grounds a briefing direction in the real items it names (1.10.11 \u00a73)."
       },
       "FeedPageRead": {
         "properties": {
           "data": {
             "items": {
-              "$ref": "#/components/schemas/FeedMessageRead"
+              "$ref": "#/components/schemas/MessageRead"
             },
             "type": "array",
             "title": "Data"
@@ -2627,7 +2543,7 @@
           "data"
         ],
         "title": "FeedPageRead",
-        "description": "Newest first. `next_before` is the `seq` to pass as `before` for the next (older) page;\nit's set whenever a page came back full, so the last page can be empty."
+        "description": "The in-app feed page (GET /feed). Newest first; `next_before` is the `seq` to pass as\n`before` for the next (older) page \u2014 set whenever a page came back full, so the last page can be\nempty."
       },
       "FeedResponseCreate": {
         "properties": {
@@ -2641,6 +2557,20 @@
               }
             ],
             "title": "Option Id"
+          },
+          "option_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option Ids"
           },
           "text": {
             "anyOf": [
@@ -2659,7 +2589,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "FeedResponseCreate",
-        "description": "Answer a feed message: either one of its option ids, or free text — exactly one."
+        "description": "Answer a message. Single-answer (briefing, single interrupt): exactly one of `option_id` or\n`text`. Multi-select interrupt (Feature 1.11): `option_ids` (the checked ids) and/or `text` \u2014\nat least one \u2014 but never together with `option_id`."
       },
       "FeedResponseRead": {
         "properties": {
@@ -2668,7 +2598,7 @@
             "title": "Accepted"
           },
           "message": {
-            "$ref": "#/components/schemas/FeedMessageRead"
+            "$ref": "#/components/schemas/MessageRead"
           }
         },
         "type": "object",
@@ -2677,7 +2607,7 @@
           "message"
         ],
         "title": "FeedResponseRead",
-        "description": "`accepted` is False when the message had already been answered — `message` then shows\nthe earlier answer, unchanged."
+        "description": "`accepted` is False when the message had already been answered \u2014 `message` then shows the\nearlier answer, unchanged."
       },
       "GoalCreate": {
         "properties": {
@@ -2732,7 +2662,7 @@
           "title"
         ],
         "title": "GoalCreate",
-        "description": "Public input for `POST /goals`. `horizon: None` means \"left empty — let the AI guess\nin the background\" (core/goals/jobs.py). `source` is server-set (`\"manual\"`), never\nclient-supplied."
+        "description": "Public input for `POST /goals`. `horizon: None` means \"left empty \u2014 let the AI guess\nin the background\" (core/goals/jobs.py). `source` is server-set (`\"manual\"`), never\nclient-supplied."
       },
       "GoalDeletedRead": {
         "properties": {
@@ -2805,6 +2735,17 @@
               }
             ],
             "title": "Horizon"
+          },
+          "horizon_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Horizon Reason"
           },
           "target_date": {
             "anyOf": [
@@ -2933,7 +2874,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "GoalUpdate",
-        "description": "Public input for `PATCH /goals/{id}`. `status` is deliberately absent — it changes\nonly through `PATCH /goals/{id}/status`, the one place that enqueues Notion sync. An\nexplicit `null` clears `description`/`horizon`/`target_date`, but is rejected for the\nnon-nullable `title`."
+        "description": "Public input for `PATCH /goals/{id}`. `status` is deliberately absent \u2014 it changes\nonly through `PATCH /goals/{id}/status`, the one place that enqueues Notion sync. An\nexplicit `null` clears `description`/`horizon`/`target_date`, but is rejected for the\nnon-nullable `title`."
       },
       "GoogleIntegrationStatus": {
         "properties": {
@@ -3037,6 +2978,19 @@
         ],
         "title": "IntegrationStatusRead"
       },
+      "InterruptPayload": {
+        "properties": {
+          "multiselect": {
+            "type": "boolean",
+            "title": "Multiselect",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "InterruptPayload",
+        "description": "Payload for a `type=\"interrupt\"` message (Feature 1.11): whether the agent's question takes\nseveral answers. The option buttons live on `options` (FeedOption, ids assigned by code), the\npaused run on the message's `agent_run_id`. `extra=\"forbid\"` keeps this disjoint from\nBriefingPayload so the `payload` union parses each back to the right type."
+      },
       "MemoryExtractionRecordRead": {
         "properties": {
           "id": {
@@ -3077,6 +3031,17 @@
               }
             ],
             "title": "Source Channel"
+          },
+          "prompt_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Version"
           },
           "entities": {
             "items": {
@@ -3193,6 +3158,187 @@
         ],
         "title": "MemoryIngestRequest"
       },
+      "MessageRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Conversation Id"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "briefing",
+              "interrupt",
+              "task_confirmation",
+              "scouring_suggestion"
+            ],
+            "title": "Type"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "in_app",
+              "telegram"
+            ],
+            "title": "Channel"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefingPayload"
+              },
+              {
+                "$ref": "#/components/schemas/InterruptPayload"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FeedOption"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
+          "reply_to_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To Id"
+          },
+          "agent_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Run Id"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "resolved_option_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Option Id"
+          },
+          "resolved_option_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Option Ids"
+          },
+          "resolved_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Text"
+          },
+          "resolved_channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "in_app",
+                  "telegram"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Channel"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "seq",
+          "conversation_id",
+          "role",
+          "type",
+          "channel",
+          "content",
+          "created_at"
+        ],
+        "title": "MessageRead"
+      },
       "NotionIntegrationStatus": {
         "properties": {
           "connected": {
@@ -3233,7 +3379,7 @@
           "connected"
         ],
         "title": "NotionIntegrationStatus",
-        "description": "`shared_page_count` counts the pages the user picked **and** their sub-pages —\nNotion's search returns both, and both are readable."
+        "description": "`shared_page_count` counts the pages the user picked **and** their sub-pages \u2014\nNotion's search returns both, and both are readable."
       },
       "OnboardingGoalsSubmitRequest": {
         "properties": {
@@ -3442,6 +3588,30 @@
         ],
         "title": "ReadyCheck"
       },
+      "SourceRef": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "task",
+              "goal",
+              "event"
+            ],
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "SourceRef",
+        "description": "Grounds a briefing bullet/direction in a real item the user owns (1.10.11 \u00a73): the frontend\nrenders it as a deep link. `id` is a str (task/goal ids are UUIDs; calendar event ids are Google\nstrings). Code validates every returned id against the ids actually passed into the call and drops\nany the model invented \u2014 it can't reference an item the user doesn't have."
+      },
       "SuggestedGoal": {
         "properties": {
           "title": {
@@ -3475,6 +3645,18 @@
               }
             ],
             "title": "Horizon"
+          },
+          "extends_goal_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extends Goal Id"
           }
         },
         "type": "object",
@@ -3566,7 +3748,7 @@
           "title"
         ],
         "title": "TaskCreate",
-        "description": "Public input for `POST /tasks`. Deliberately does not inherit `TaskBase`: `None`\nfor `urgency`/`effort_level` means \"left empty — let the AI guess in the background\",\nwhich `TaskBase`'s `\"medium\"` default can't express. `source` is server-set\n(`\"manual\"`), never client-supplied. `goal_id` must be one of the user's own\nnon-deleted goals."
+        "description": "Public input for `POST /tasks`. Deliberately does not inherit `TaskBase`: `None`\nfor `urgency`/`effort_level` means \"left empty \u2014 let the AI guess in the background\",\nwhich `TaskBase`'s `\"medium\"` default can't express. `source` is server-set\n(`\"manual\"`), never client-supplied. `goal_id` must be one of the user's own\nnon-deleted goals."
       },
       "TaskDeletedRead": {
         "properties": {
@@ -3659,6 +3841,28 @@
               }
             ],
             "title": "Effort Level"
+          },
+          "urgency_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Urgency Reason"
+          },
+          "effort_level_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort Level Reason"
           },
           "memory_record_id": {
             "anyOf": [
@@ -3841,7 +4045,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "TaskUpdate",
-        "description": "Public input for `PATCH /tasks/{id}`. `status` is deliberately absent — it changes\nonly through `PATCH /tasks/{id}/status`, the one place that enqueues Notion sync.\nAn explicit `null` clears `description`/`due_date`/`effort_level` and unlinks\n`goal_id`, but is rejected for the non-nullable `title`/`urgency`."
+        "description": "Public input for `PATCH /tasks/{id}`. `status` is deliberately absent \u2014 it changes\nonly through `PATCH /tasks/{id}/status`, the one place that enqueues Notion sync.\nAn explicit `null` clears `description`/`due_date`/`effort_level` and unlinks\n`goal_id`, but is rejected for the non-nullable `title`/`urgency`."
       },
       "TelegramCallbackQuery": {
         "properties": {
@@ -3876,7 +4080,7 @@
           "id"
         ],
         "title": "TelegramCallbackQuery",
-        "description": "A quick-pick inline-keyboard button tap (see `core/telegram/client.py`'s\n`build_inline_keyboard`) — added for Feature 1.7's Notion clarification flow, whose\nquick-pick goal buttons need `allowed_updates=[\"message\", \"callback_query\"]` at\n`setWebhook` time to actually be delivered."
+        "description": "A quick-pick inline-keyboard button tap (see `core/telegram/client.py`'s\n`build_inline_keyboard`) \u2014 added for Feature 1.7's Notion clarification flow, whose\nquick-pick goal buttons need `allowed_updates=[\"message\", \"callback_query\"]` at\n`setWebhook` time to actually be delivered."
       },
       "TelegramChat": {
         "properties": {
@@ -4000,14 +4204,14 @@
           "update_id"
         ],
         "title": "TelegramUpdate",
-        "description": "Shape of a Telegram Bot API `Update` payload — `message` and `callback_query` are\nhandled this slice (`allowed_updates=[\"message\", \"callback_query\"]` at `setWebhook`\ntime); `edited_message`/etc are never subscribed to, so they're not modeled here."
+        "description": "Shape of a Telegram Bot API `Update` payload \u2014 `message` and `callback_query` are\nhandled this slice (`allowed_updates=[\"message\", \"callback_query\"]` at `setWebhook`\ntime); `edited_message`/etc are never subscribed to, so they're not modeled here."
       },
       "TodayBriefingRead": {
         "properties": {
           "briefing": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/FeedMessageRead"
+                "$ref": "#/components/schemas/MessageRead"
               },
               {
                 "type": "null"
@@ -4036,7 +4240,7 @@
           "briefing_enabled"
         ],
         "title": "TodayBriefingRead",
-        "description": "`briefing` is null until today's briefing exists — `next_briefing_at` lets the screen\nsay when it will arrive."
+        "description": "`briefing` is null until today's briefing exists \u2014 `next_briefing_at` lets the screen\nsay when it will arrive."
       },
       "Token": {
         "properties": {
@@ -4055,6 +4259,86 @@
           "token_type"
         ],
         "title": "Token"
+      },
+      "UsageBreakdownRow": {
+        "properties": {
+          "tier": {
+            "type": "string",
+            "title": "Tier"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "total_tokens": {
+            "type": "integer",
+            "title": "Total Tokens"
+          },
+          "total_cost_usd": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Total Cost Usd"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tier",
+          "model",
+          "total_tokens",
+          "total_cost_usd"
+        ],
+        "title": "UsageBreakdownRow",
+        "description": "One (tier, model) group within a period: its summed tokens and cost."
+      },
+      "UsagePeriodSummary": {
+        "properties": {
+          "total_tokens": {
+            "type": "integer",
+            "title": "Total Tokens"
+          },
+          "total_cost_usd": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Total Cost Usd"
+          },
+          "by_model": {
+            "items": {
+              "$ref": "#/components/schemas/UsageBreakdownRow"
+            },
+            "type": "array",
+            "title": "By Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total_tokens",
+          "total_cost_usd",
+          "by_model"
+        ],
+        "title": "UsagePeriodSummary"
+      },
+      "UsageSummaryRead": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "User Id"
+          },
+          "today": {
+            "$ref": "#/components/schemas/UsagePeriodSummary"
+          },
+          "month": {
+            "$ref": "#/components/schemas/UsagePeriodSummary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "today",
+          "month"
+        ],
+        "title": "UsageSummaryRead",
+        "description": "`GET /usage` response: the caller's (or a queried user's) totals for today and this\nmonth, each with a per-tier/model breakdown."
       },
       "UserCreate": {
         "properties": {
@@ -4175,7 +4459,7 @@
           "is_superuser"
         ],
         "title": "UserRead",
-        "description": "Public shape — never exposes `hashed_password` or `oauth_sub`."
+        "description": "Public shape \u2014 never exposes `hashed_password` or `oauth_sub`."
       },
       "ValidationError": {
         "properties": {
@@ -4209,6 +4493,28 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WhatChangedItem": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Text"
+          },
+          "source_refs": {
+            "items": {
+              "$ref": "#/components/schemas/SourceRef"
+            },
+            "type": "array",
+            "title": "Source Refs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "WhatChangedItem",
+        "description": "One `what_changed` bullet plus the real items it is based on (1.10.11 \u00a73)."
       }
     },
     "securitySchemes": {

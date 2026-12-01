@@ -599,7 +599,7 @@ export interface paths {
          * Write Feed Response
          * @description Answer a message with one of its option ids or free text. A message already answered
          *     gives `accepted: false` with the earlier answer unchanged (a double click isn't an error).
-         *     Only today's briefing can be answered.
+         *     Answerable types: today's briefing, and a 1.11 `interrupt` (single or multi-select).
          */
         post: operations["write_feed_response_api_v1_feed__message_id__response_post"];
         delete?: never;
@@ -652,6 +652,27 @@ export interface paths {
         patch: operations["patch_briefing_settings_api_v1_briefing_settings_patch"];
         trace?: never;
     };
+    "/api/v1/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Usage
+         * @description `user_id` defaults to the caller. A caller may only query another user's usage if they are
+         *     a superuser — otherwise 403.
+         */
+        get: operations["read_usage_api_v1_usage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -693,7 +714,7 @@ export interface components {
         /** BriefingPayload */
         BriefingPayload: {
             /** What Changed */
-            what_changed: string[];
+            what_changed: components["schemas"]["WhatChangedItem"][];
             /** Quiet Day */
             quiet_day: boolean;
             /**
@@ -742,8 +763,9 @@ export interface components {
         };
         /**
          * CalendarEventSnapshot
-         * @description One of today's calendar events as the briefing saw it — start/end in the user's zone,
-         *     or empty for an all-day event. Kept so the follow-up can use exact times.
+         * @description One of today's calendar events as the briefing saw it — start/end in the user's zone, or
+         *     empty for an all-day event. Kept so the follow-up can use exact times. `id` (Google event id) is
+         *     the source ref a briefing bullet/direction cites.
          */
         CalendarEventSnapshot: {
             /** Title */
@@ -757,61 +779,13 @@ export interface components {
              * @default false
              */
             all_day: boolean;
-        };
-        /**
-         * FeedMessageRead
-         * @description Flat resolution fields on purpose: FastCRUD selects columns by schema field name, so a
-         *     nested `resolution` object would select nothing.
-         */
-        FeedMessageRead: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Seq */
-            seq: number;
-            /**
-             * Role
-             * @enum {string}
-             */
-            role: "assistant" | "user";
-            /**
-             * Type
-             * @enum {string}
-             */
-            type: "text" | "briefing" | "interrupt" | "task_confirmation" | "scouring_suggestion";
-            /**
-             * Channel
-             * @enum {string}
-             */
-            channel: "in_app" | "telegram";
-            /** Content */
-            content: string;
-            payload?: components["schemas"]["BriefingPayload"] | null;
-            /** Options */
-            options?: components["schemas"]["FeedOption"][] | null;
-            /** Reply To Id */
-            reply_to_id?: string | null;
-            /** Briefing Date */
-            briefing_date?: string | null;
-            /** Resolved At */
-            resolved_at?: string | null;
-            /** Resolved Option Id */
-            resolved_option_id?: string | null;
-            /** Resolved Text */
-            resolved_text?: string | null;
-            /** Resolved Channel */
-            resolved_channel?: ("in_app" | "telegram") | null;
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
+            /** Id */
+            id?: string | null;
         };
         /**
          * FeedOption
-         * @description One button. `id` is given by code ("1", "2", …), never by the AI.
+         * @description One option button on a briefing/interrupt. `id` is given by code ("1", "2", …), never by the AI.
+         *     `source_refs` grounds a briefing direction in the real items it names (1.10.11 §3).
          */
         FeedOption: {
             /** Id */
@@ -820,37 +794,44 @@ export interface components {
             label: string;
             /** Detail */
             detail?: string | null;
+            /** Source Refs */
+            source_refs?: components["schemas"]["SourceRef"][];
         };
         /**
          * FeedPageRead
-         * @description Newest first. `next_before` is the `seq` to pass as `before` for the next (older) page;
-         *     it's set whenever a page came back full, so the last page can be empty.
+         * @description The in-app feed page (GET /feed). Newest first; `next_before` is the `seq` to pass as
+         *     `before` for the next (older) page — set whenever a page came back full, so the last page can be
+         *     empty.
          */
         FeedPageRead: {
             /** Data */
-            data: components["schemas"]["FeedMessageRead"][];
+            data: components["schemas"]["MessageRead"][];
             /** Next Before */
             next_before?: number | null;
         };
         /**
          * FeedResponseCreate
-         * @description Answer a feed message: either one of its option ids, or free text — exactly one.
+         * @description Answer a message. Single-answer (briefing, single interrupt): exactly one of `option_id` or
+         *     `text`. Multi-select interrupt (Feature 1.11): `option_ids` (the checked ids) and/or `text` —
+         *     at least one — but never together with `option_id`.
          */
         FeedResponseCreate: {
             /** Option Id */
             option_id?: string | null;
+            /** Option Ids */
+            option_ids?: string[] | null;
             /** Text */
             text?: string | null;
         };
         /**
          * FeedResponseRead
-         * @description `accepted` is False when the message had already been answered — `message` then shows
-         *     the earlier answer, unchanged.
+         * @description `accepted` is False when the message had already been answered — `message` then shows the
+         *     earlier answer, unchanged.
          */
         FeedResponseRead: {
             /** Accepted */
             accepted: boolean;
-            message: components["schemas"]["FeedMessageRead"];
+            message: components["schemas"]["MessageRead"];
         };
         /**
          * GoalCreate
@@ -899,6 +880,8 @@ export interface components {
             source: "manual" | "conversation" | "email" | "calendar" | "notion";
             /** Horizon */
             horizon?: ("short_term" | "long_term") | null;
+            /** Horizon Reason */
+            horizon_reason?: string | null;
             /** Target Date */
             target_date?: string | null;
             /** Memory Record Id */
@@ -979,6 +962,20 @@ export interface components {
             telegram: components["schemas"]["TelegramIntegrationStatus"];
             notion: components["schemas"]["NotionIntegrationStatus"];
         };
+        /**
+         * InterruptPayload
+         * @description Payload for a `type="interrupt"` message (Feature 1.11): whether the agent's question takes
+         *     several answers. The option buttons live on `options` (FeedOption, ids assigned by code), the
+         *     paused run on the message's `agent_run_id`. `extra="forbid"` keeps this disjoint from
+         *     BriefingPayload so the `payload` union parses each back to the right type.
+         */
+        InterruptPayload: {
+            /**
+             * Multiselect
+             * @default false
+             */
+            multiselect: boolean;
+        };
         /** MemoryExtractionRecordRead */
         MemoryExtractionRecordRead: {
             /**
@@ -1000,6 +997,8 @@ export interface components {
             summary: string;
             /** Source Channel */
             source_channel?: ("in_app" | "telegram") | null;
+            /** Prompt Version */
+            prompt_version?: string | null;
             /** Entities */
             entities?: {
                 [key: string]: unknown;
@@ -1039,6 +1038,61 @@ export interface components {
              * @example Remind me to send the invoice to Acme by Friday.
              */
             content: string;
+        };
+        /** MessageRead */
+        MessageRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "assistant";
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "text" | "briefing" | "interrupt" | "task_confirmation" | "scouring_suggestion";
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "in_app" | "telegram";
+            /** Content */
+            content: string;
+            /** Payload */
+            payload?: components["schemas"]["BriefingPayload"] | components["schemas"]["InterruptPayload"] | null;
+            /** Options */
+            options?: components["schemas"]["FeedOption"][] | null;
+            /** Reply To Id */
+            reply_to_id?: string | null;
+            /** Agent Run Id */
+            agent_run_id?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** Resolved Option Id */
+            resolved_option_id?: string | null;
+            /** Resolved Option Ids */
+            resolved_option_ids?: string[] | null;
+            /** Resolved Text */
+            resolved_text?: string | null;
+            /** Resolved Channel */
+            resolved_channel?: ("in_app" | "telegram") | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /**
          * NotionIntegrationStatus
@@ -1126,6 +1180,22 @@ export interface components {
             timestamp: string;
         };
         /**
+         * SourceRef
+         * @description Grounds a briefing bullet/direction in a real item the user owns (1.10.11 §3): the frontend
+         *     renders it as a deep link. `id` is a str (task/goal ids are UUIDs; calendar event ids are Google
+         *     strings). Code validates every returned id against the ids actually passed into the call and drops
+         *     any the model invented — it can't reference an item the user doesn't have.
+         */
+        SourceRef: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "task" | "goal" | "event";
+            /** Id */
+            id: string;
+        };
+        /**
          * SuggestedGoal
          * @description The one canonical shape for: the synthesis LLM's structured output, the JSONB
          *     persisted on `users.onboarding_suggested_goals`, and what the client posts to
@@ -1138,6 +1208,8 @@ export interface components {
             description?: string | null;
             /** Horizon */
             horizon?: ("short_term" | "long_term") | null;
+            /** Extends Goal Id */
+            extends_goal_id?: string | null;
         };
         /**
          * TaskCreate
@@ -1199,6 +1271,10 @@ export interface components {
             urgency: "low" | "medium" | "high";
             /** Effort Level */
             effort_level?: ("deep_focus" | "light_focus" | "passive") | null;
+            /** Urgency Reason */
+            urgency_reason?: string | null;
+            /** Effort Level Reason */
+            effort_level_reason?: string | null;
             /** Memory Record Id */
             memory_record_id?: string | null;
             /** Scheduled Event Id */
@@ -1334,7 +1410,7 @@ export interface components {
          *     say when it will arrive.
          */
         TodayBriefingRead: {
-            briefing?: components["schemas"]["FeedMessageRead"] | null;
+            briefing?: components["schemas"]["MessageRead"] | null;
             /** Briefing Enabled */
             briefing_enabled: boolean;
             /** Next Briefing At */
@@ -1346,6 +1422,43 @@ export interface components {
             access_token: string;
             /** Token Type */
             token_type: string;
+        };
+        /**
+         * UsageBreakdownRow
+         * @description One (tier, model) group within a period: its summed tokens and cost.
+         */
+        UsageBreakdownRow: {
+            /** Tier */
+            tier: string;
+            /** Model */
+            model: string;
+            /** Total Tokens */
+            total_tokens: number;
+            /** Total Cost Usd */
+            total_cost_usd: string;
+        };
+        /** UsagePeriodSummary */
+        UsagePeriodSummary: {
+            /** Total Tokens */
+            total_tokens: number;
+            /** Total Cost Usd */
+            total_cost_usd: string;
+            /** By Model */
+            by_model: components["schemas"]["UsageBreakdownRow"][];
+        };
+        /**
+         * UsageSummaryRead
+         * @description `GET /usage` response: the caller's (or a queried user's) totals for today and this
+         *     month, each with a per-tier/model breakdown.
+         */
+        UsageSummaryRead: {
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+            today: components["schemas"]["UsagePeriodSummary"];
+            month: components["schemas"]["UsagePeriodSummary"];
         };
         /** UserCreate */
         UserCreate: {
@@ -1416,6 +1529,16 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /**
+         * WhatChangedItem
+         * @description One `what_changed` bullet plus the real items it is based on (1.10.11 §3).
+         */
+        WhatChangedItem: {
+            /** Text */
+            text: string;
+            /** Source Refs */
+            source_refs?: components["schemas"]["SourceRef"][];
         };
     };
     responses: never;
@@ -2624,6 +2747,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BriefingSettingsRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_usage_api_v1_usage_get: {
+        parameters: {
+            query?: {
+                user_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageSummaryRead"];
                 };
             };
             /** @description Validation Error */

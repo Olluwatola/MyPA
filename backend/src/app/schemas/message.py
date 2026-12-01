@@ -56,6 +56,17 @@ class BriefingPayload(BaseModel):
     calendar: list[CalendarEventSnapshot]
 
 
+class InterruptPayload(BaseModel):
+    """Payload for a `type="interrupt"` message (Feature 1.11): whether the agent's question takes
+    several answers. The option buttons live on `options` (FeedOption, ids assigned by code), the
+    paused run on the message's `agent_run_id`. `extra="forbid"` keeps this disjoint from
+    BriefingPayload so the `payload` union parses each back to the right type."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    multiselect: bool = False
+
+
 class BriefingPickDraft(BaseModel):
     """Set by the chat reply step when the user's message answers today's briefing:
     `option` = it picks one of the directions (`option_id` = that direction's id),
@@ -79,10 +90,12 @@ class MessageBase(BaseModel):
     type: MessageType
     channel: MessageChannel
     content: str
-    # Only briefings carry a payload today; 1.11/1.12 add their payload types to this union.
-    payload: BriefingPayload | None = None
+    # Briefings and 1.11 interrupts carry a payload; 1.12 adds its type to this union.
+    payload: BriefingPayload | InterruptPayload | None = None
     options: list[FeedOption] | None = None
     reply_to_id: uuid_pkg.UUID | None = None
+    # The suspended agent run an interrupt message answers (Feature 1.11); null for every other type.
+    agent_run_id: uuid_pkg.UUID | None = None
 
 
 class MessageCreateInternal(MessageBase):
@@ -114,6 +127,7 @@ class MessageUpdateInternal(BaseModel):
     # Never instantiated — internal updates pass plain dicts (decisions-log.md, 2026-09-09).
     resolved_at: datetime | None = None
     resolved_option_id: str | None = None
+    resolved_option_ids: list[str] | None = None  # multi-select interrupt answer (Feature 1.11)
     resolved_text: str | None = None
     resolved_channel: MessageChannel | None = None
 
@@ -132,11 +146,13 @@ class MessageRead(BaseModel):
     type: MessageType
     channel: MessageChannel
     content: str
-    payload: BriefingPayload | None = None
+    payload: BriefingPayload | InterruptPayload | None = None
     options: list[FeedOption] | None = None
     reply_to_id: uuid_pkg.UUID | None = None
+    agent_run_id: uuid_pkg.UUID | None = None
     resolved_at: datetime | None = None
     resolved_option_id: str | None = None
+    resolved_option_ids: list[str] | None = None
     resolved_text: str | None = None
     resolved_channel: MessageChannel | None = None
     created_at: datetime
@@ -152,16 +168,24 @@ class FeedPageRead(BaseModel):
 
 
 class FeedResponseCreate(BaseModel):
-    """Answer a message: either one of its option ids, or free text — exactly one."""
+    """Answer a message. Single-answer (briefing, single interrupt): exactly one of `option_id` or
+    `text`. Multi-select interrupt (Feature 1.11): `option_ids` (the checked ids) and/or `text` —
+    at least one — but never together with `option_id`."""
 
     model_config = ConfigDict(extra="forbid")
 
     option_id: str | None = None
+    option_ids: list[str] | None = None
     text: Annotated[str | None, Field(min_length=1, max_length=2000)] = None
 
     @model_validator(mode="after")
-    def exactly_one_answer(self) -> "FeedResponseCreate":
-        if (self.option_id is None) == (self.text is None):
+    def valid_answer(self) -> "FeedResponseCreate":
+        if self.option_ids is not None:  # multi-select mode
+            if self.option_id is not None:
+                raise ValueError("option_ids is for multi-select; don't also send option_id.")
+            if not self.option_ids and self.text is None:
+                raise ValueError("Pick at least one option or add your own answer.")
+        elif (self.option_id is None) == (self.text is None):
             raise ValueError("Send exactly one of option_id or text.")
         return self
 

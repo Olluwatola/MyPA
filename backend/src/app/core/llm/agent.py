@@ -18,7 +18,7 @@ to not claim a write that failed. No per-call LLM-judge (spec §5).
 import uuid as uuid_pkg
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 ToolHandler = Callable[[AsyncSession, uuid_pkg.UUID, dict], Awaitable[str]]
 
 DEFAULT_MAX_STEPS = 6
+
+# Option caps for the ask_user interrupt (Feature 1.11), enforced here where the suspension is
+# built. shortcut: the only interrupts tool is ask_user, so its caps live in the harness; move
+# onto Tool if a second interrupts tool ever appears.
+ASK_MAX_OPTIONS = {False: 3, True: 9}  # single-answer, multi-select
 
 
 class ToolActionFailed(Exception):
@@ -45,6 +50,9 @@ class Tool:
     definition: ToolDefinition
     handler: ToolHandler
     writes: bool = False  # a write tool suspends the run for confirmation unless permanently granted
+    # An interrupt tool (ask_user) always suspends to get input from the user; the answer, not a
+    # handler result, becomes its observation. Its handler is never run (Feature 1.11).
+    interrupts: bool = False
     # Builds the human confirm prompt from the call's arguments ("Create task 'X'?"); a generic
     # label is used when absent. Only meaningful for write tools.
     confirm_label: Callable[[dict], str] | None = None
@@ -64,14 +72,19 @@ class AgentResult:
 
 @dataclass
 class AgentSuspended:
-    """A write tool call needs the user's confirmation; the loop is paused. `state` is the
-    serialized run (transcript + the still-pending calls, the write awaiting confirmation
-    first) that `resume_agent` reads back after the user decides."""
+    """The loop is paused waiting on the user. `kind="confirm"` — a write tool needs a yes/no;
+    `kind="ask"` — an `ask_user` interrupt needs the user's answer (`question`/`options`/
+    `multiselect` describe it; Feature 1.11). `state` is the serialized run (transcript + the
+    still-pending calls, the paused one first) that `resume_agent` reads back after the user acts."""
 
     tool_name: str
     arguments: dict
     label: str
     state: dict[str, Any]
+    kind: Literal["confirm", "ask"] = "confirm"
+    question: str = ""
+    options: list[str] = field(default_factory=list)
+    multiselect: bool = False
     tool_calls: list[tuple[str, dict]] = field(default_factory=list)
 
 
@@ -99,14 +112,19 @@ async def resume_agent(
     db: AsyncSession,
     user_id: uuid_pkg.UUID,
     state: dict[str, Any],
-    decision: str,
     tools: list[Tool],
     grants: frozenset[str] = frozenset(),
+    *,
+    decision: str | None = None,
+    answer: str | list[str] | None = None,
 ) -> AgentResult | AgentSuspended:
-    """Continue a suspended run after the user's confirm decision. `decision` is 'run' (the
-    user said Yes/Always — execute the pending write) or 'skip' (No — feed a declined
-    observation instead). A fresh grant for the tool is the caller's job (it adds the name to
-    `grants` here), so a later call to the same tool in this same run no longer suspends."""
+    """Continue a suspended run after the user acts on the paused tool call.
+
+    Confirm suspension (a write): pass `decision` — 'run' (Yes/Always — execute the pending
+    write) or 'skip' (No — feed a declined observation). A fresh grant for the tool is the
+    caller's job (it adds the name to `grants`), so a later call to the same tool no longer
+    suspends. Ask suspension (`ask_user`, Feature 1.11): pass `answer` — the user's reply (one
+    string for single-answer, a list for multi-select), fed back as the tool's observation."""
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     work = [LlmMessage.model_validate(m) for m in state["messages"]]
     pending = [ToolCall.model_validate(c) for c in state["remaining_calls"]]
@@ -115,10 +133,13 @@ async def resume_agent(
     failures: list[str] = list(state.get("failures", []))
     registry = {t.definition.name: t for t in tools}
 
-    call = pending.pop(0)  # the write awaiting confirmation
+    call = pending.pop(0)  # the paused call: a write awaiting confirmation, or an ask awaiting its answer
     made.append((call.name, call.arguments))
     tool = registry.get(call.name)
-    if decision == "run":
+    if answer is not None:  # ask: the user's answer is the observation
+        observation = answer if isinstance(answer, str) else "; ".join(answer)
+        outcomes.append((call.name, True))
+    elif decision == "run":
         observation, ok = await _run_tool(db, user_id, registry, call.name, call.arguments)
         outcomes.append((call.name, ok))
         if tool is not None and tool.writes and not ok:
@@ -157,11 +178,15 @@ async def _drive(
         while pending:
             call = pending[0]
             tool = registry.get(call.name)
+            if tool is not None and tool.interrupts:
+                return _build_ask_suspension(
+                    call, _serialize(work, pending, step, tier, made, outcomes, failures, max_steps), made
+                )
             if tool is not None and tool.writes and call.name not in grants:
                 return AgentSuspended(
                     call.name, call.arguments,
                     tool.confirm_label(call.arguments) if tool.confirm_label else f"Run {call.name}?",
-                    _serialize(work, pending, step, tier, made, outcomes, failures, max_steps), made,
+                    _serialize(work, pending, step, tier, made, outcomes, failures, max_steps), tool_calls=made,
                 )
             pending.pop(0)
             made.append((call.name, call.arguments))
@@ -217,6 +242,20 @@ async def _verify_reply(
     ]
     verified = await service.llm_service.complete(tier=tier, messages=work, user_id=user_id, call_type="agent")
     return AgentResult(text=verified.text, steps=step, tool_calls=made, tool_outcomes=outcomes, verified=True)
+
+
+def _build_ask_suspension(call: ToolCall, state: dict[str, Any], made: list[tuple[str, dict]]) -> AgentSuspended:
+    """An `ask_user` call: suspend to collect the user's answer. Code caps/cleans the options
+    (the id assignment to "1".."n" happens at delivery, FeedOption convention) — the model's
+    option count is enforced here, not trusted."""
+    args = call.arguments
+    multiselect = bool(args.get("multiselect"))
+    question = str(args.get("question") or "").strip()
+    options = [str(o).strip() for o in (args.get("options") or []) if str(o).strip()][: ASK_MAX_OPTIONS[multiselect]]
+    return AgentSuspended(
+        tool_name=call.name, arguments=args, label=question, state=state,
+        kind="ask", question=question, options=options, multiselect=multiselect, tool_calls=made,
+    )
 
 
 def _serialize(

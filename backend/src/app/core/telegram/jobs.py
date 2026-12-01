@@ -22,14 +22,17 @@ from ..briefing.picks import CALLBACK_PREFIX, apply_typed_pick, parse_briefing_c
 from ..chat.routing import on_user_sent, resolve_target_conversation
 from ..config import settings
 from ..db.database import local_session
+from ..feed.resolution import resolve_message
 from ..integrations.jobs import _retry_delay_seconds
-from ..llm.agent import AgentSuspended, resume_agent
+from ..llm.agent import AgentResult, AgentSuspended, resume_agent
 from ..llm.agent_tools import AGENT_TOOLS
 from ..llm.chat import (
     AGENT_CONFIRM_PREFIX,
+    ASK_CALLBACK_PREFIX,
     confirm_keyboard,
     generate_chat_reply,
     load_tool_grants,
+    post_interrupt,
     record_agent_decision,
 )
 from ..llm.conversation import ConversationReply
@@ -44,6 +47,10 @@ logger = logging.getLogger(__name__)
 
 PROCESSING_LOCK_PREFIX = "telegram_processing_lock"
 PROCESSING_LOCK_TTL_SECONDS = 30
+
+# Per-run accumulated multi-select interrupt choices (Feature 1.11), cleared on Done.
+ASK_SELECTION_PREFIX = "telegram_ask_selection"
+ASK_SELECTION_TTL_SECONDS = 3600
 
 
 async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: int, text: str) -> None:
@@ -103,6 +110,22 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
             await on_user_sent(db, conversation_id, datetime.now(UTC), telegram_link_id=link["id"] if link else None)
             await db.commit()
 
+            # A pending `ask_user` interrupt on this conversation short-circuits normal chat: the
+            # typed text IS the free-text answer, not a new turn (Feature 1.11). The run's own
+            # awaiting_answer->running claim makes a racing tap/type idempotent.
+            pending_ask = await crud_agent_runs.get(
+                db=db,
+                user_id=user_uuid,
+                conversation_id=conversation_id,
+                status="awaiting_answer",
+                schema_to_select=AgentRunRead,
+            )
+            if pending_ask is not None:
+                await ctx["redis"].enqueue_job(
+                    "resume_agent_ask", user_id, chat_id, str(pending_ask["id"]), None, text
+                )
+                return
+
             # Memory extraction is no longer inline (Feature 1.10.8): this turn just (re)arms the
             # per-conversation debounce timer, and a single batch call extracts the new user turns
             # once the chat goes quiet or hits a cap. A clarification reply resolves an existing
@@ -141,21 +164,25 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                     logger.exception(f"Saving a typed briefing pick failed for user {user_id}; replying anyway.")
                     await db.rollback()
 
-            await crud_messages.create(
-                db=db,
-                object=MessageCreateInternal(
-                    user_id=user_uuid,
-                    conversation_id=conversation_id,
-                    role="assistant",
-                    type="text",
-                    channel="telegram",
-                    content=reply_text,
-                ),
-            )  # NOT extracted — matches the precedent of not running extraction on content
-            #    that structurally can't contain the user's own commitments.
+            # An `ask_user` interrupt reply already stored its typed `interrupt` message (Feature
+            # 1.11), so don't store a duplicate plain-text copy — just send its question + keyboard.
+            if not reply.interrupt:
+                await crud_messages.create(
+                    db=db,
+                    object=MessageCreateInternal(
+                        user_id=user_uuid,
+                        conversation_id=conversation_id,
+                        role="assistant",
+                        type="text",
+                        channel="telegram",
+                        content=reply_text,
+                    ),
+                )  # NOT extracted — matches the precedent of not running extraction on content
+                #    that structurally can't contain the user's own commitments.
 
-            # `reply_markup` is set only when the agent needs the user to confirm a write
-            # (slice 5); the confirm keyboard's taps resume the run via process_telegram_callback.
+            # `reply_markup` is set when the agent needs the user to confirm a write (a confirm
+            # keyboard) or to answer an `ask_user` interrupt (an ask keyboard); the taps resume the
+            # run via process_telegram_callback.
             await ctx["redis"].enqueue_job("send_telegram_message", chat_id, reply_text, reply.reply_markup)
     finally:
         await cache.client.delete(lock_key)
@@ -214,6 +241,9 @@ async def process_telegram_callback(
     if data.startswith(CALLBACK_PREFIX):
         await _handle_briefing_callback(user_id, callback_query_id, data, ctx["redis"])
         return
+    if data.startswith(ASK_CALLBACK_PREFIX):
+        await _handle_agent_ask(ctx, user_id, chat_id, callback_query_id, data)
+        return
     if data.startswith(AGENT_CONFIRM_PREFIX):
         await _handle_agent_confirm(ctx, user_id, chat_id, callback_query_id, data)
         return
@@ -252,6 +282,72 @@ async def _handle_agent_confirm(
     await ctx["redis"].enqueue_job("resume_agent_run", user_id, chat_id, str(run_id), decision)
 
 
+def _parse_agent_ask(data: str) -> tuple[uuid_pkg.UUID, str] | None:
+    """`agi:<agent_run id>:<rest>` — rest is an option id (single), 'tog:<id>' or 'done' (multi)."""
+    run_part, _, rest = data.removeprefix(ASK_CALLBACK_PREFIX).partition(":")
+    if not rest:
+        return None
+    try:
+        return uuid_pkg.UUID(run_part), rest
+    except ValueError:
+        return None
+
+
+async def _handle_agent_ask(
+    ctx: dict[str, Any], user_id: str, chat_id: int, callback_query_id: str, data: str
+) -> None:
+    """A tap on an `ask_user` interrupt keyboard (Feature 1.11). Single-answer: the tap carries the
+    chosen option id, handed to the resume job. Multi-select toggles/Done are handled in
+    `_handle_agent_ask_multi`."""
+    parsed = _parse_agent_ask(data)
+    if parsed is None:
+        await telegram_answer_callback_query(callback_query_id)
+        return
+    run_id, rest = parsed
+    if rest.startswith("tog:") or rest == "done":
+        await _handle_agent_ask_multi(ctx, user_id, chat_id, callback_query_id, run_id, rest)
+        return
+    await telegram_answer_callback_query(callback_query_id, "Got it…")
+    await ctx["redis"].enqueue_job("resume_agent_ask", user_id, chat_id, str(run_id), [rest], None)
+
+
+async def _handle_agent_ask_multi(
+    ctx: dict[str, Any], user_id: str, chat_id: int, callback_query_id: str, run_id: uuid_pkg.UUID, rest: str
+) -> None:
+    """Multi-select interrupt (Feature 1.11). A toggle (`tog:<id>`) flips that option in a per-run
+    Redis selection set; Done resumes the run with the picked labels. The toggle's feedback is the
+    callback toast listing the current selection (shortcut: the Telegram message id isn't persisted,
+    so the keyboard isn't re-rendered with a ✓ — upgrade by storing the sent message id if wanted).
+    Typing free text while pending answers it instead (process_telegram_message)."""
+    assert cache.client is not None, "Redis cache client not initialized."
+    sel_key = f"{ASK_SELECTION_PREFIX}:{run_id}"
+    if rest == "done":
+        selected = sorted(await cache.client.smembers(sel_key))
+        await cache.client.delete(sel_key)
+        await telegram_answer_callback_query(callback_query_id, "Got it…")
+        await ctx["redis"].enqueue_job("resume_agent_ask", user_id, chat_id, str(run_id), selected, None)
+        return
+
+    option_id = rest.removeprefix("tog:")
+    async with local_session() as db:
+        message = await crud_messages.get(db=db, agent_run_id=run_id, type="interrupt", schema_to_select=MessageRead)
+    if message is None or message["resolved_at"] is not None:
+        await telegram_answer_callback_query(callback_query_id)
+        return
+    labels = {o["id"]: o["label"] for o in (message["options"] or [])}
+    if option_id not in labels:
+        await telegram_answer_callback_query(callback_query_id)
+        return
+    if await cache.client.sismember(sel_key, option_id):
+        await cache.client.srem(sel_key, option_id)
+    else:
+        await cache.client.sadd(sel_key, option_id)
+    await cache.client.expire(sel_key, ASK_SELECTION_TTL_SECONDS)
+    current = await cache.client.smembers(sel_key)
+    chosen = ", ".join(labels[i] for i in labels if i in current) or "nothing yet"
+    await telegram_answer_callback_query(callback_query_id, f"Selected: {chosen}. Tap Done when finished.")
+
+
 async def _grant_tool(db: Any, user_id: uuid_pkg.UUID, tool_name: str) -> None:
     """Idempotent — `UNIQUE(user_id, tool_name)` also guards it, but checking first avoids a
     noisy integrity error when "Always" is tapped twice for the same tool."""
@@ -284,18 +380,42 @@ async def resume_agent_run(ctx: dict[str, Any], user_id: str, chat_id: int, run_
             grants = grants | {pending_tool}
 
         agent_decision = "skip" if decision == "n" else "run"
-        outcome = await resume_agent(db, user_uuid, state, agent_decision, AGENT_TOOLS, grants)
+        outcome = await resume_agent(db, user_uuid, state, AGENT_TOOLS, grants, decision=agent_decision)
+        await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, conversation_id, outcome)
 
-        if isinstance(outcome, AgentSuspended):
+
+async def _persist_and_send_outcome(
+    ctx: dict[str, Any],
+    db: Any,
+    user_uuid: uuid_pkg.UUID,
+    chat_id: int,
+    run_uuid: uuid_pkg.UUID,
+    conversation_id: uuid_pkg.UUID,
+    outcome: AgentResult | AgentSuspended,
+) -> None:
+    """Shared tail for both resume paths (confirm and ask): persist the run's new state and send the
+    reply. A re-suspension re-persists and re-prompts (a confirm keyboard, or a fresh interrupt
+    message + ask keyboard — for an ask, the typed message IS the record, so no plain-text copy); a
+    completed run is logged and its text stored + sent."""
+    if isinstance(outcome, AgentSuspended):
+        if outcome.kind == "ask":
+            await crud_agent_runs.update(
+                db=db, object={"status": "awaiting_answer", "state": outcome.state}, id=run_uuid
+            )
+            text, markup, store_text = outcome.question, await post_interrupt(
+                db, user_uuid, conversation_id, run_uuid, outcome
+            ), False
+        else:
             await crud_agent_runs.update(
                 db=db, object={"status": "awaiting_confirmation", "state": outcome.state}, id=run_uuid
             )
-            text, markup = outcome.label, confirm_keyboard(run_uuid)
-        else:
-            await crud_agent_runs.update(db=db, object={"status": "done"}, id=run_uuid)
-            await record_agent_decision(db, user_uuid, conversation_id, outcome)
-            text, markup = outcome.text, None
+            text, markup, store_text = outcome.label, confirm_keyboard(run_uuid), True
+    else:
+        await crud_agent_runs.update(db=db, object={"status": "done"}, id=run_uuid)
+        await record_agent_decision(db, user_uuid, conversation_id, outcome)
+        text, markup, store_text = outcome.text, None, True
 
+    if store_text:
         await crud_messages.create(
             db=db,
             object=MessageCreateInternal(
@@ -307,8 +427,57 @@ async def resume_agent_run(ctx: dict[str, Any], user_id: str, chat_id: int, run_
                 content=text,
             ),
         )
-        await db.commit()
+    await db.commit()
     await ctx["redis"].enqueue_job("send_telegram_message", chat_id, text, markup)
+
+
+def _ask_answer(message: dict[str, Any], option_ids: list[str] | None, text: str | None) -> str | list[str]:
+    """Map the chosen option ids back to their labels and compose the answer the agent sees. Single:
+    one string (the label, or the free text). Multi: the checked labels plus the free text if added
+    (§1 compose rule)."""
+    labels = {o["id"]: o["label"] for o in (message["options"] or [])}
+    chosen = [labels[oid] for oid in (option_ids or []) if oid in labels]
+    if (message["payload"] or {}).get("multiselect"):
+        return chosen + ([text] if text else [])
+    return chosen[0] if chosen else (text or "")
+
+
+async def resume_agent_ask(
+    ctx: dict[str, Any], user_id: str, chat_id: int, run_id: str, option_ids: list[str] | None, text: str | None
+) -> None:
+    """Resume a suspended run after the user answers an `ask_user` interrupt (Feature 1.11), by tap
+    (option ids) or by typing (free text). Claiming the run (`awaiting_answer` -> `running`) makes a
+    second answer a no-op; the interrupt message is resolved so the UI shows what was chosen."""
+    user_uuid = uuid_pkg.UUID(user_id)
+    run_uuid = uuid_pkg.UUID(run_id)
+    async with local_session() as db:
+        run = await crud_agent_runs.get(db=db, id=run_uuid, user_id=user_uuid, schema_to_select=AgentRunRead)
+        if not run or run["status"] != "awaiting_answer":
+            return  # already answered, or the run is gone — idempotent
+        await crud_agent_runs.update(db=db, object={"status": "running"}, id=run_uuid)
+
+        message = await crud_messages.get(
+            db=db, agent_run_id=run_uuid, type="interrupt", schema_to_select=MessageRead
+        )
+        if message is None:
+            await db.commit()
+            return
+        answer = _ask_answer(message, option_ids, text)
+        multiselect = bool((message["payload"] or {}).get("multiselect"))
+        await resolve_message(
+            db,
+            message["id"],
+            user_uuid,
+            option_id=(option_ids[0] if option_ids and not multiselect else None),
+            option_ids=(option_ids if multiselect else None),
+            text=text,
+            channel="telegram",
+        )
+        await db.commit()
+
+        grants = await load_tool_grants(db, user_uuid)
+        outcome = await resume_agent(db, user_uuid, run["state"], AGENT_TOOLS, grants, answer=answer)
+        await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, run["conversation_id"], outcome)
 
 
 async def send_telegram_message(

@@ -51,8 +51,14 @@ class Message(Base, UUIDMixin, TimestampMixin):
     reply_to_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("message.id", ondelete="SET NULL"), nullable=True, default=None
     )
+    # The suspended agent run an interrupt message answers (Feature 1.11); read on resolve to resume it.
+    agent_run_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("agent_run.id", ondelete="SET NULL"), nullable=True, default=None
+    )
 
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
     resolved_option_id: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
+    # Multi-select interrupt answer: the checked option ids (Feature 1.11).
+    resolved_option_ids: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True, default=None)
     resolved_text: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     resolved_channel: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)

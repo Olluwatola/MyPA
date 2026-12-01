@@ -170,7 +170,7 @@ class TestWriteConfirmGuardrail:
         with patch(f"{MODULE}.service.llm_service", svc):
             suspended = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="add milk")], [tool])
             assert isinstance(suspended, AgentSuspended)
-            result = await resume_agent(mock_db, uuid4(), suspended.state, "run", [tool])
+            result = await resume_agent(mock_db, uuid4(), suspended.state, [tool], decision="run")
 
         assert isinstance(result, AgentResult)
         assert result.text == "all set"
@@ -187,12 +187,74 @@ class TestWriteConfirmGuardrail:
 
         with patch(f"{MODULE}.service.llm_service", svc):
             suspended = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="add milk")], [tool])
-            result = await resume_agent(mock_db, uuid4(), suspended.state, "skip", [tool])
+            result = await resume_agent(mock_db, uuid4(), suspended.state, [tool], decision="skip")
 
         assert isinstance(result, AgentResult)
         handler.assert_not_awaited()
         final_msgs = svc.complete.call_args_list[-1].kwargs["messages"]
         assert any(m.role == "tool" and "declined to run 'create_task'" in m.content for m in final_msgs)
+
+
+def _ask_tool() -> Tool:
+    definition = ToolDefinition(name="ask_user", description="d", parameters={"type": "object", "properties": {}})
+    return Tool(definition=definition, handler=AsyncMock(side_effect=AssertionError("never run")), interrupts=True)
+
+
+class TestAskInterrupt:
+    @pytest.mark.asyncio
+    async def test_ask_tool_suspends_and_caps_options_without_running_the_handler(self, mock_db):
+        calls = [
+            ToolCall(
+                id="a1",
+                name="ask_user",
+                arguments={"question": "Which one?", "options": ["A", "B", "C", "D"], "multiselect": False},
+            )
+        ]
+        svc = _service([_tool_use(calls)])
+        tool = _ask_tool()
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            out = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="?")], [tool])
+
+        assert isinstance(out, AgentSuspended)
+        assert out.kind == "ask"
+        assert out.question == "Which one?"
+        assert out.options == ["A", "B", "C"]  # capped to 3 for single-answer
+        assert out.multiselect is False
+        tool.handler.assert_not_awaited()
+        assert svc.complete.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_resume_feeds_a_single_answer_as_the_observation(self, mock_db):
+        calls = [ToolCall(id="a1", name="ask_user", arguments={"question": "Which?", "options": ["A", "B"]})]
+        svc = _service([_tool_use(calls), _final("Okay, going with A.")])
+        tool = _ask_tool()
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            suspended = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="?")], [tool])
+            assert isinstance(suspended, AgentSuspended)
+            result = await resume_agent(mock_db, uuid4(), suspended.state, [tool], answer="A")
+
+        assert isinstance(result, AgentResult)
+        assert result.text == "Okay, going with A."
+        assert result.tool_outcomes == [("ask_user", True)]
+        final_msgs = svc.complete.call_args_list[-1].kwargs["messages"]
+        assert any(m.role == "tool" and m.content == "A" for m in final_msgs)
+
+    @pytest.mark.asyncio
+    async def test_resume_feeds_a_multi_answer_list_as_the_observation(self, mock_db):
+        args = {"question": "Which?", "options": ["A", "B"], "multiselect": True}
+        calls = [ToolCall(id="a1", name="ask_user", arguments=args)]
+        svc = _service([_tool_use(calls), _final("Noted A and B.")])
+        tool = _ask_tool()
+
+        with patch(f"{MODULE}.service.llm_service", svc):
+            suspended = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="?")], [tool])
+            result = await resume_agent(mock_db, uuid4(), suspended.state, [tool], answer=["A", "B"])
+
+        assert isinstance(result, AgentResult)
+        final_msgs = svc.complete.call_args_list[-1].kwargs["messages"]
+        assert any(m.role == "tool" and m.content == "A; B" for m in final_msgs)
 
 
 class TestVerifyBeforeClaim:
@@ -247,7 +309,7 @@ class TestVerifyBeforeClaim:
         with patch(f"{MODULE}.service.llm_service", svc):
             suspended = await run_agent(mock_db, uuid4(), [LlmMessage(role="user", content="add milk")], [tool])
             assert isinstance(suspended, AgentSuspended)
-            result = await resume_agent(mock_db, uuid4(), suspended.state, "run", [tool])
+            result = await resume_agent(mock_db, uuid4(), suspended.state, [tool], decision="run")
 
         assert isinstance(result, AgentResult)
         assert result.verified is True

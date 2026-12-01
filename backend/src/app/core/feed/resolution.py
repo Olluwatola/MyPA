@@ -15,7 +15,8 @@ async def resolve_message(
     message_id: uuid_pkg.UUID,
     user_id: uuid_pkg.UUID,
     *,
-    option_id: str | None,
+    option_id: str | None = None,
+    option_ids: list[str] | None = None,
     text: str | None,
     channel: str,
 ) -> bool:
@@ -35,7 +36,9 @@ async def resolve_message(
     user_id: uuid_pkg.UUID
         Its owner.
     option_id: str | None
-        The chosen option's id, if any.
+        The chosen option's id, if any (single-answer).
+    option_ids: list[str] | None
+        The checked option ids, if any (multi-select interrupt, Feature 1.11).
     text: str | None
         The user's own words, if any.
     channel: str
@@ -52,6 +55,7 @@ async def resolve_message(
         .values(
             resolved_at=datetime.now(UTC),
             resolved_option_id=option_id,
+            resolved_option_ids=option_ids,
             resolved_text=text,
             resolved_channel=channel,
         )
