@@ -226,6 +226,10 @@ class GoalSettings(BaseSettings):
     GOAL_DEDUP_SIMILARITY_THRESHOLD: float = 0.85
     GOAL_DEDUP_LOOKBACK_DAYS: int = 60
     GOAL_DEDUP_MAX_EXISTING_GOALS: int = 200
+    # Cosine threshold for grouping a run's onboarding summaries into topic clusters before
+    # synthesis (1.10.9 / N-19). Defaults to the goal-dedup threshold; kept separate so the
+    # clustering can be tuned without moving the dedup bar.
+    ONBOARDING_CLUSTER_SIMILARITY_THRESHOLD: float = 0.85
     # Cap on the open goals shown to any LLM prompt (extraction, Notion, chat) and compared
     # by Notion goal resolution — newest first.
     GOAL_CONTEXT_MAX_OPEN_GOALS: int = 30

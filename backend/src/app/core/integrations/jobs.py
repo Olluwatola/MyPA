@@ -10,16 +10,22 @@ from typing import Any
 from arq import Retry
 from sqlalchemy import or_, select, update
 
+from ...crud.crud_ai_access_audits import crud_ai_access_audits
+from ...crud.crud_ai_decision_logs import crud_ai_decision_logs
 from ...crud.crud_integration_connections import crud_integration_connections
 from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
 from ...models.integration_connection import IntegrationConnection
 from ...models.user import User
+from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
+from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
+from ...schemas.goal import SuggestedGoal
 from ..config import settings
 from ..crypto import encrypt_token
 from ..db.database import local_session
-from ..goals.onboarding import drop_existing_goal_suggestions
+from ..goals.context import load_open_goals
+from ..goals.onboarding import classify_goal_suggestions
 from ..llm.extraction import run_memory_extraction_pipeline
-from ..llm.onboarding_synthesis import call_goal_synthesis_llm
+from ..llm.onboarding_synthesis import ONBOARDING_SYNTHESIS_PROMPT_VERSION, synthesize_onboarding_goals
 from ..logger import logging
 from .dedup import is_item_unchanged, mark_item_synced
 from .gmail import (
@@ -373,7 +379,9 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
                         source_type="calendar",
                         source_channel=None,
                         content=content,
-                        embed=False,
+                        # Embed onboarding calendar summaries (1.10.9 / N-19) so synthesis can cluster
+                        # them alongside the already-embedded email summaries.
+                        embed=True,
                     )
                     summaries.append(("calendar", record["summary"]))
                     if event_id is not None:
@@ -384,11 +392,16 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
 
             suggested_goals: list[dict[str, Any]] = []
             if summaries:
-                result = await call_goal_synthesis_llm(user_uuid, summaries)
-                # Confident email goals were already auto-created above (through the
-                # extraction pipeline) — never suggest a goal the user already has.
-                kept = await drop_existing_goal_suggestions(db, user_uuid, result.suggested_goals)
-                suggested_goals = [g.model_dump(mode="json") for g in kept]
+                open_goals = await load_open_goals(db, user_uuid)
+                suggestions, cluster_calls, cluster_count = await synthesize_onboarding_goals(
+                    user_uuid, summaries, open_goals
+                )
+                # Confident email goals were already auto-created above (through the extraction
+                # pipeline). Classify each candidate against existing goals: a near-dup of an open
+                # goal becomes an extend-suggestion, a near-dup of a closed one is dropped.
+                classified = await classify_goal_suggestions(db, user_uuid, suggestions)
+                suggested_goals = [g.model_dump(mode="json") for g in classified]
+                await _write_synthesis_audit(db, user_uuid, cluster_calls, cluster_count, classified)
 
             await _write_onboarding_result_if_pending(
                 db, user_uuid, {"onboarding_status": "ready", "onboarding_suggested_goals": suggested_goals}
@@ -404,6 +417,51 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
                 "resetting to not_started."
             )
             await _write_onboarding_result_if_pending(db, user_uuid, {"onboarding_status": "not_started"})
+
+
+async def _write_synthesis_audit(
+    db: Any,
+    user_id: uuid_pkg.UUID,
+    cluster_calls: int,
+    cluster_count: int,
+    classified: list[SuggestedGoal],
+) -> None:
+    """The two logging services this engine owns (CLAUDE.md four-services mandate), both
+    metadata-only: one `ai_decision_log` row (what synthesis did — prompt version, cluster/new/
+    extend counts; no conversation) and one `ai_access_audit` row per source read (email +
+    calendar). No content. `commit=False` — the run's result write commits them atomically."""
+    new = sum(1 for g in classified if g.extends_goal_id is None)
+    await crud_ai_decision_logs.create(
+        db=db,
+        object=AiDecisionLogCreateInternal(
+            user_id=user_id,
+            conversation_id=None,  # onboarding synthesis has no conversation (nullable, 1.10.10 seam)
+            prompt_version=ONBOARDING_SYNTHESIS_PROMPT_VERSION,
+            steps=cluster_calls,  # one medium synthesis call per qualifying cluster
+            verified=False,  # synthesis is propose-only; the user-ticked checklist is the verification
+            tools=[
+                {
+                    "engine": "onboarding_synthesis",
+                    "clusters": cluster_count,
+                    "new": new,
+                    "extend": len(classified) - new,
+                }
+            ],
+        ),
+        commit=False,
+    )
+    for source_type in ("email", "calendar"):
+        await crud_ai_access_audits.create(
+            db=db,
+            object=AiAccessAuditCreateInternal(
+                user_id=user_id,
+                actor="onboarding_synthesis",
+                source_type=source_type,
+                source_id=None,  # a run reads the whole onboarding batch, not one source id
+                purpose="onboarding_synthesis",
+            ),
+            commit=False,
+        )
 
 
 async def _write_onboarding_result_if_pending(db: Any, user_id: uuid_pkg.UUID, values: dict[str, Any]) -> None:

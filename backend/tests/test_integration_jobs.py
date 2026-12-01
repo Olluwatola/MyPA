@@ -445,7 +445,7 @@ class TestRunOnboardingIngestion:
     async def test_a_failing_item_does_not_abort_the_batch(self, mock_db):
         """A failing 2nd Gmail message doesn't abort the run — the first message still
         reaches the pipeline and the job still completes to `ready`."""
-        from src.app.schemas.goal import GoalSynthesisResult, SuggestedGoal
+        from src.app.schemas.goal import SuggestedGoal
 
         connection = {"id": uuid7()}
         record_id = uuid7()
@@ -462,30 +462,30 @@ class TestRunOnboardingIngestion:
                 f"{MODULE}.run_memory_extraction_pipeline",
                 new=AsyncMock(side_effect=[{"summary": "s1", "id": record_id}, Exception("boom")]),
             ) as mock_pipeline,
+            patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(
-                f"{MODULE}.call_goal_synthesis_llm",
-                new=AsyncMock(
-                    return_value=GoalSynthesisResult(suggested_goals=[SuggestedGoal(title="Cross-item goal")])
-                ),
+                f"{MODULE}.synthesize_onboarding_goals",
+                new=AsyncMock(return_value=([SuggestedGoal(title="Cross-item goal")], 1, 1)),
             ) as mock_synthesis,
             patch(f"{MODULE}.is_item_unchanged", new=AsyncMock(return_value=(False, None))),
             patch(f"{MODULE}.mark_item_synced", new=AsyncMock()),
             patch(
-                f"{MODULE}.drop_existing_goal_suggestions",
+                f"{MODULE}.classify_goal_suggestions",
                 new=AsyncMock(side_effect=lambda db, user_id, suggestions: suggestions),
             ),
+            patch(f"{MODULE}._write_synthesis_audit", new=AsyncMock()),
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
 
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(uuid7()))
 
         assert mock_pipeline.call_count == 2
-        mock_synthesis.assert_called_once_with(ANY, [("email", "s1")])  # ANY = user_id
+        mock_synthesis.assert_called_once_with(ANY, [("email", "s1")], [])  # ANY = user_id
         mock_write_result.assert_called_once()
         update_object = mock_write_result.call_args.args[2]
         assert update_object["onboarding_status"] == "ready"
         assert update_object["onboarding_suggested_goals"] == [
-            {"title": "Cross-item goal", "description": None, "horizon": None}
+            {"title": "Cross-item goal", "description": None, "horizon": None, "extends_goal_id": None}
         ]
 
     @pytest.mark.asyncio
@@ -494,8 +494,6 @@ class TestRunOnboardingIngestion:
         must NOT just vanish from `summaries`: its previously-extracted summary is
         recovered via the `ingestion_sync` row's `memory_record_id` and still reaches the
         synthesis call, alongside the freshly-processed second message (Finding 1)."""
-        from src.app.schemas.goal import GoalSynthesisResult
-
         connection = {"id": uuid7()}
         record_id = uuid7()
         recovered_memory_record_id = uuid7()
@@ -518,9 +516,11 @@ class TestRunOnboardingIngestion:
                 f"{MODULE}.run_memory_extraction_pipeline",
                 new=AsyncMock(return_value={"summary": "s2", "id": record_id}),
             ) as mock_pipeline,
+            patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(
-                f"{MODULE}.call_goal_synthesis_llm", new=AsyncMock(return_value=GoalSynthesisResult(suggested_goals=[]))
+                f"{MODULE}.synthesize_onboarding_goals", new=AsyncMock(return_value=([], 0, 1))
             ) as mock_synthesis,
+            patch(f"{MODULE}._write_synthesis_audit", new=AsyncMock()),
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
             mock_memory_records_crud.get = AsyncMock(return_value={"summary": "recovered s1"})
@@ -529,7 +529,7 @@ class TestRunOnboardingIngestion:
 
         mock_pipeline.assert_called_once()
         mock_memory_records_crud.get.assert_called_once_with(db=mock_db, id=recovered_memory_record_id)
-        mock_synthesis.assert_called_once_with(ANY, [("email", "recovered s1"), ("email", "s2")])  # ANY = user_id
+        mock_synthesis.assert_called_once_with(ANY, [("email", "recovered s1"), ("email", "s2")], [])  # ANY = user_id
 
     @pytest.mark.asyncio
     async def test_retry_recovers_summaries_for_previously_synced_items(self, mock_db):
@@ -538,8 +538,6 @@ class TestRunOnboardingIngestion:
         attempt. The final synthesis call must receive summaries for ALL successfully
         processed items — the ones freshly processed this attempt AND the ones recovered
         from the prior attempt via dedup — not just the newly-processed one (Finding 1)."""
-        from src.app.schemas.goal import GoalSynthesisResult
-
         connection = {"id": uuid7()}
         fresh_record_id = uuid7()
         recovered_email_memory_id = uuid7()
@@ -575,9 +573,11 @@ class TestRunOnboardingIngestion:
                 f"{MODULE}.run_memory_extraction_pipeline",
                 new=AsyncMock(return_value={"summary": "fresh m2 summary", "id": fresh_record_id}),
             ) as mock_pipeline,
+            patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(
-                f"{MODULE}.call_goal_synthesis_llm", new=AsyncMock(return_value=GoalSynthesisResult(suggested_goals=[]))
+                f"{MODULE}.synthesize_onboarding_goals", new=AsyncMock(return_value=([], 0, 1))
             ) as mock_synthesis,
+            patch(f"{MODULE}._write_synthesis_audit", new=AsyncMock()),
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
             mock_memory_records_crud.get = AsyncMock(side_effect=lambda db, id: recovered_summaries_by_id[id])
@@ -595,6 +595,7 @@ class TestRunOnboardingIngestion:
                 ("email", "fresh m2 summary"),
                 ("calendar", "prior-attempt calendar summary"),
             ],
+            [],  # open goals injected into synthesis
         )
 
     @pytest.mark.asyncio
@@ -609,7 +610,7 @@ class TestRunOnboardingIngestion:
             patch(f"{MODULE}.gmail_list_messages", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock()) as mock_pipeline,
-            patch(f"{MODULE}.call_goal_synthesis_llm", new=AsyncMock()) as mock_synthesis,
+            patch(f"{MODULE}.synthesize_onboarding_goals", new=AsyncMock()) as mock_synthesis,
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
 
@@ -628,8 +629,6 @@ class TestRunOnboardingIngestion:
         """`singleEvents=true` expands a recurring series into one instance per occurrence;
         only one representative per series reaches the extraction LLM, while one-off events
         (no `recurringEventId`) are always processed."""
-        from src.app.schemas.goal import GoalSynthesisResult
-
         connection = {"id": uuid7()}
         events = [
             {"id": "e1", "recurringEventId": "series-A"},
@@ -652,10 +651,9 @@ class TestRunOnboardingIngestion:
                 f"{MODULE}.run_memory_extraction_pipeline",
                 new=AsyncMock(return_value={"summary": "s", "id": uuid7()}),
             ) as mock_pipeline,
-            patch(
-                f"{MODULE}.call_goal_synthesis_llm",
-                new=AsyncMock(return_value=GoalSynthesisResult(suggested_goals=[])),
-            ),
+            patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.synthesize_onboarding_goals", new=AsyncMock(return_value=([], 0, 3))),
+            patch(f"{MODULE}._write_synthesis_audit", new=AsyncMock()),
         ):
             mock_conn_crud.get = AsyncMock(return_value=connection)
 
@@ -794,7 +792,7 @@ class TestOnboardingSuggestionDedup:
         """Required proof (e), synthesis half: the stored checklist is what's left AFTER the
         'already have it' filter (e.g. a goal auto-created from an email earlier in the
         same run)."""
-        from src.app.schemas.goal import GoalSynthesisResult, SuggestedGoal
+        from src.app.schemas.goal import SuggestedGoal
 
         existing_dup = SuggestedGoal(title="Close the seed round")
         fresh = SuggestedGoal(title="Hire a designer")
@@ -812,13 +810,15 @@ class TestOnboardingSuggestionDedup:
                 f"{MODULE}.run_memory_extraction_pipeline",
                 new=AsyncMock(return_value={"summary": "s1", "id": uuid7()}),
             ),
+            patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(
-                f"{MODULE}.call_goal_synthesis_llm",
-                new=AsyncMock(return_value=GoalSynthesisResult(suggested_goals=[existing_dup, fresh])),
+                f"{MODULE}.synthesize_onboarding_goals",
+                new=AsyncMock(return_value=([existing_dup, fresh], 1, 1)),
             ),
             patch(f"{MODULE}.is_item_unchanged", new=AsyncMock(return_value=(False, None))),
             patch(f"{MODULE}.mark_item_synced", new=AsyncMock()),
-            patch(f"{MODULE}.drop_existing_goal_suggestions", new=AsyncMock(return_value=[fresh])) as mock_filter,
+            patch(f"{MODULE}.classify_goal_suggestions", new=AsyncMock(return_value=[fresh])) as mock_filter,
+            patch(f"{MODULE}._write_synthesis_audit", new=AsyncMock()),
         ):
             mock_conn_crud.get = AsyncMock(return_value={"id": uuid7()})
 
@@ -827,5 +827,36 @@ class TestOnboardingSuggestionDedup:
         assert mock_filter.call_args.args[1:] == (user_id, [existing_dup, fresh])
         update_object = mock_write_result.call_args.args[2]
         assert update_object["onboarding_suggested_goals"] == [
-            {"title": "Hire a designer", "description": None, "horizon": None}
+            {"title": "Hire a designer", "description": None, "horizon": None, "extends_goal_id": None}
         ]
+
+
+class TestSynthesisAudit:
+    @pytest.mark.asyncio
+    async def test_writes_one_decision_log_and_per_source_access_audit_rows(self, mock_db):
+        """Slice 3 proof: a run leaves one metadata-only decision-log row (prompt version +
+        cluster/new/extend counts, no conversation) and one access-audit row per source read."""
+        from src.app.core.llm.onboarding_synthesis import ONBOARDING_SYNTHESIS_PROMPT_VERSION
+        from src.app.schemas.goal import SuggestedGoal
+
+        user_id = uuid7()
+        classified = [SuggestedGoal(title="new one"), SuggestedGoal(title="extend one", extends_goal_id=uuid7())]
+
+        with (
+            patch(f"{MODULE}.crud_ai_decision_logs") as mock_decision,
+            patch(f"{MODULE}.crud_ai_access_audits") as mock_access,
+        ):
+            mock_decision.create = AsyncMock()
+            mock_access.create = AsyncMock()
+            await jobs._write_synthesis_audit(mock_db, user_id, cluster_calls=2, cluster_count=3, classified=classified)
+
+        decision = mock_decision.create.call_args.kwargs["object"]
+        assert decision.conversation_id is None
+        assert decision.prompt_version == ONBOARDING_SYNTHESIS_PROMPT_VERSION
+        assert (decision.steps, decision.verified) == (2, False)
+        assert decision.tools == [{"engine": "onboarding_synthesis", "clusters": 3, "new": 1, "extend": 1}]
+
+        rows = [c.kwargs["object"] for c in mock_access.create.call_args_list]
+        assert [r.source_type for r in rows] == ["email", "calendar"]
+        for row in rows:
+            assert (row.actor, row.source_id, row.purpose) == ("onboarding_synthesis", None, "onboarding_synthesis")
