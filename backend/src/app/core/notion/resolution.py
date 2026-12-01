@@ -41,7 +41,7 @@ async def resolve_user_for_page(db: AsyncSession, page_id: str) -> tuple[uuid_pk
 
 async def _resolve_via_parent_walk(db: AsyncSession, page_id: str) -> tuple[uuid_pkg.UUID, str] | None:
     connections_result = await crud_notion_connection.get_multi(db=db, revoked_at=None)
-    connections = list(connections_result["data"])
+    connections = list(connections_result["data"])  # type: ignore[arg-type]
     if not connections:
         return None
 
@@ -56,7 +56,7 @@ async def _resolve_via_parent_walk(db: AsyncSession, page_id: str) -> tuple[uuid
             if parent is None:
                 break
             parent_type = parent.get("type")
-            if parent_type == "workspace":
+            if parent_type == "workspace" or not isinstance(parent_type, str):
                 break
             parent_id = parent.get(parent_type)
             if not parent_id:

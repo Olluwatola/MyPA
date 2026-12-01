@@ -34,7 +34,7 @@ from .client import get_block, update_block_checkbox
 
 async def _linked_items(db: AsyncSession, user_id: uuid_pkg.UUID, notion_block_id: str) -> list[dict[str, Any]]:
     result = await crud_notion_block_link.get_multi(db=db, user_id=user_id, notion_block_id=notion_block_id)
-    return list(result["data"])
+    return list(result["data"])  # type: ignore[arg-type]
 
 
 def _is_live(item: dict[str, Any]) -> bool:

@@ -118,7 +118,7 @@ async def reconcile_notion_pages(ctx: dict[str, Any]) -> None:
         briefing_user_ids = await _briefing_user_ids(db)
 
         connections_result = await crud_notion_connection.get_multi(db=db, revoked_at=None)
-        for connection in connections_result["data"]:
+        for connection in connections_result["data"]:  # type: ignore[union-attr]
             if connection["user_id"] not in active_user_ids or connection["user_id"] in briefing_user_ids:
                 continue
             try:
@@ -149,7 +149,7 @@ async def reconcile_notion_connection(db: Any, redis: Any, connection: dict[str,
     live_page_ids = {page["id"] for page in live_pages}
 
     tracked_result = await crud_notion_shared_page.get_multi(db=db, user_id=user_id, revoked_at=None)
-    tracked_pages = tracked_result["data"]
+    tracked_pages: list[dict[str, Any]] = tracked_result["data"]  # type: ignore[assignment]
     for tracked in tracked_pages:
         if tracked["notion_page_id"] not in live_page_ids:
             # This is the ONLY place page-unshare is ever detected — Notion sends no

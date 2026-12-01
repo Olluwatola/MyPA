@@ -56,7 +56,7 @@ def render_full_page_text(full_page_blocks: list[NotionBlock]) -> str:
 
 async def _existing_links(db: AsyncSession, user_id: uuid_pkg.UUID, notion_block_id: str) -> list[dict[str, Any]]:
     result = await crud_notion_block_link.get_multi(db=db, user_id=user_id, notion_block_id=notion_block_id)
-    return list(result["data"])
+    return list(result["data"])  # type: ignore[arg-type]
 
 
 async def _existing_items_for_prompt(db: AsyncSession, links: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -245,7 +245,7 @@ async def process_changed_block(
                 content_fingerprint=fingerprint,
             ),
         )
-        sync_id = created_sync["id"]
+        sync_id = created_sync["id"]  # type: ignore[index]
 
     if not existing_links:
         await _handle_fresh_classification(

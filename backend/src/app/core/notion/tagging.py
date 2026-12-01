@@ -67,7 +67,7 @@ async def tag_block(
         other_links_result = await crud_notion_block_link.get_multi(
             db=db, user_id=user_id, notion_block_id=notion_block_id
         )
-        for other_link in other_links_result["data"]:
+        for other_link in other_links_result["data"]:  # type: ignore[union-attr]
             await crud_notion_block_link.db_delete(db=db, id=other_link["id"], commit=False)
             await crud_notion_block_link.create(
                 db=db,

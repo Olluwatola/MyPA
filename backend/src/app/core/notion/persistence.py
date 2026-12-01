@@ -114,7 +114,7 @@ async def _create_item(
         return
 
     if action.item_type == "task":
-        created = await crud_tasks.create(
+        created: Any = await crud_tasks.create(
             db=db,
             object=TaskCreateInternal(
                 user_id=user_id,
