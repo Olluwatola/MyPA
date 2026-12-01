@@ -28,6 +28,8 @@ class Task(TimestampSchema, TaskBase, UUIDSchema, PersistentDeletion):
     status: TaskStatus = "open"
     memory_record_id: uuid_pkg.UUID | None = None
     scheduled_event_id: str | None = None
+    urgency_reason: str | None = None
+    effort_level_reason: str | None = None
     urgency_manually_set: bool = False
     effort_level_manually_set: bool = False
     title_manually_set: bool = False
@@ -45,6 +47,10 @@ class TaskRead(BaseModel):
     source: TaskSource
     urgency: Urgency
     effort_level: EffortLevel | None = None
+    # Grounded one-line reason for the AI's rating (engine-9 fix 2), surfaced on hover/task detail;
+    # null when the field was user-set or the guess left it blank.
+    urgency_reason: str | None = None
+    effort_level_reason: str | None = None
     memory_record_id: uuid_pkg.UUID | None = None
     scheduled_event_id: str | None = None
     goal_id: uuid_pkg.UUID | None = None
@@ -135,7 +141,10 @@ class TaskDeletedRead(BaseModel):
 
 class TaskFieldGuess(BaseModel):
     """LLM structured output for the manual-create guess job — only the requested
-    field(s) are used (core/tasks/jobs.py)."""
+    field(s) are used (core/tasks/jobs.py). Each `*_reason` is a short grounded reason for
+    that rating (engine-9 fix 2), expected only when the matching field is filled."""
 
     urgency: Urgency | None = None
     effort_level: EffortLevel | None = None
+    urgency_reason: str | None = None
+    effort_level_reason: str | None = None

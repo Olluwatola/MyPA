@@ -292,6 +292,14 @@ class BriefingSettings(BaseSettings):
     BRIEFING_CORRECTIONS_LIMIT: int = 10
 
 
+class TaskFieldSettings(BaseSettings):
+    # Contextual task-field guess (1.10.12). The one new cap this engine owns: how many of the
+    # user's own sticky-flagged tasks are sampled as "how they've rated before" (newest first).
+    # The deadline pile, calendar and goal activity reuse the briefing's own caps (the gatherers
+    # are imported wholesale from core/briefing/inputs.py).
+    TASK_FIELD_GUESS_MAX_RATING_SAMPLES: int = 15
+
+
 class TelegramSettings(BaseSettings):
     TELEGRAM_BOT_TOKEN: SecretStr = SecretStr("")
     # Set once via setWebhook's secret_token param; echoed back on every inbound request
@@ -357,6 +365,7 @@ class Settings(
     GoalSettings,
     ChatAgentSettings,
     BriefingSettings,
+    TaskFieldSettings,
     TokenEncryptionSettings,
     GoogleIntegrationSettings,
     GooglePubSubSettings,
