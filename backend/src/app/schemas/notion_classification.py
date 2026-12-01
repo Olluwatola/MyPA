@@ -1,8 +1,8 @@
 """LLM structured-output shapes for Notion classification — colocated together since
 none of these map 1:1 onto a single persisted table (they're transient tool-use schemas,
 converted into `core.notion.persistence.NotionPersistenceAction`s after the call
-returns, not stored as-is). See `core/llm/notion_classification.py` (edit path) and
-`core/llm/notion_initial_extraction.py` (initial-extraction chunked path).
+returns, not stored as-is). See `core/llm/notion_classification.py` — the edit path and the
+new-page path (1.10.10) both use its `classify_fresh_block`.
 """
 
 import uuid as uuid_pkg
@@ -57,17 +57,3 @@ class NotionAnchoredClassificationResult(BaseModel):
     existing_items: list[NotionAnchoredItemOutcome] = Field(default_factory=list)
     additional_items: list[NotionExtractedItem] = Field(default_factory=list)
     insufficient_context: bool = False
-
-
-# -------------- initial-extraction (chunked, one call per chunk) --------------
-class NotionChunkExtractedItem(NotionExtractedItem):
-    source_block_id: str  # which block in the chunk's in-scope window this item came from
-
-
-class NotionChunkExtractionResult(BaseModel):
-    """No three-way outcome / insufficient-context here — clarification escalation is
-    scoped to the edit path only (a deliberate, stated scope line, not an oversight). A
-    chunk just returns zero or more confidence-scored items, gated by persistence exactly
-    like `run_memory_extraction_pipeline`'s existing below-threshold-drop behavior."""
-
-    items: list[NotionChunkExtractedItem] = Field(default_factory=list)

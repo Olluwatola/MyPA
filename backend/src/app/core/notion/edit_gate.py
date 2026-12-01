@@ -20,6 +20,7 @@ from ...schemas.notion_classification import NotionExtractedItem
 from ..config import settings
 from ..goals.context import load_open_goals, resolve_goal_link
 from ..llm.notion_classification import classify_fresh_block, reclassify_anchored_block
+from .audit import record_notion_classification_decision
 from .clarification import escalate_insufficient_context
 from .client import NotionBlock
 from .completion_sync import sync_checkbox_from_notion
@@ -28,9 +29,9 @@ from .persistence import NotionPersistenceAction, persist_notion_block_outcome
 from .simhash import compute_simhash, hamming_distance
 
 
-def _item_to_create_action(item: NotionExtractedItem, open_goals: list[dict[str, Any]]) -> NotionPersistenceAction:
+def item_to_create_action(item: NotionExtractedItem, open_goals: list[dict[str, Any]]) -> NotionPersistenceAction:
     """Only a task gets an AI goal link, and only when the LLM is confident
-    (core/goals/context.py::resolve_goal_link)."""
+    (core/goals/context.py::resolve_goal_link). Shared with the new-page path (1.10.10 §4)."""
     return NotionPersistenceAction(
         kind="create",
         item_type=item.item_type,
@@ -49,7 +50,7 @@ def _item_to_create_action(item: NotionExtractedItem, open_goals: list[dict[str,
     )
 
 
-def _render_full_page_text(full_page_blocks: list[NotionBlock]) -> str:
+def render_full_page_text(full_page_blocks: list[NotionBlock]) -> str:
     return "\n".join(block.plain_text for block in full_page_blocks if block.plain_text)
 
 
@@ -92,24 +93,25 @@ async def _handle_fresh_classification(
 ) -> None:
     open_goals = await load_open_goals(db, user_id)
     result = await classify_fresh_block(user_id, full_page_text, target_block, open_goals)
+    created = 0
 
     if result.outcome == "not_actionable":
         await persist_notion_block_outcome(db, user_id, notion_block_id, notion_page_id, result.summary, [])
-        return
-
-    if result.outcome == "actionable":
-        actions = [_item_to_create_action(item, open_goals) for item in result.items]
+    elif result.outcome == "actionable":
+        actions = [item_to_create_action(item, open_goals) for item in result.items]
         await persist_notion_block_outcome(db, user_id, notion_block_id, notion_page_id, result.summary, actions)
-        return
+        created = len(actions)
+    else:  # insufficient_context
+        resolved_goal_id = await resolve_against_existing_goals(db, user_id, result.summary)
+        if resolved_goal_id is not None:
+            actions = [NotionPersistenceAction(kind="link", item_type="goal", item_id=resolved_goal_id)]
+            await persist_notion_block_outcome(db, user_id, notion_block_id, notion_page_id, result.summary, actions)
+        else:
+            await escalate_insufficient_context(db, redis, user_id, notion_block_sync_id, result.summary)
 
-    # insufficient_context
-    resolved_goal_id = await resolve_against_existing_goals(db, user_id, result.summary)
-    if resolved_goal_id is not None:
-        actions = [NotionPersistenceAction(kind="link", item_type="goal", item_id=resolved_goal_id)]
-        await persist_notion_block_outcome(db, user_id, notion_block_id, notion_page_id, result.summary, actions)
-        return
-
-    await escalate_insufficient_context(db, redis, user_id, notion_block_sync_id, result.summary)
+    await record_notion_classification_decision(
+        db, user_id, mode="fresh", block_id=notion_block_id, outcome=result.outcome, items_created=created
+    )
 
 
 async def _handle_anchored_classification(
@@ -157,7 +159,7 @@ async def _handle_anchored_classification(
             )
 
     # Links are only ever made on create — an "updated" outcome above never carries goal_id.
-    actions.extend(_item_to_create_action(item, open_goals) for item in result.additional_items)
+    actions.extend(item_to_create_action(item, open_goals) for item in result.additional_items)
 
     await persist_notion_block_outcome(db, user_id, notion_block_id, notion_page_id, result.summary, actions)
 
@@ -165,6 +167,15 @@ async def _handle_anchored_classification(
         resolved_goal_id = await resolve_against_existing_goals(db, user_id, result.summary)
         if resolved_goal_id is None:
             await escalate_insufficient_context(db, redis, user_id, notion_block_sync_id, result.summary)
+
+    await record_notion_classification_decision(
+        db,
+        user_id,
+        mode="anchored",
+        block_id=notion_block_id,
+        outcome="insufficient_context" if result.insufficient_context else "ok",
+        items_created=len(result.additional_items),
+    )
 
 
 async def process_changed_block(
@@ -174,9 +185,12 @@ async def process_changed_block(
     notion_page_id: str,
     block_id: str,
     full_page_blocks: list[NotionBlock],
+    page_context: str,
 ) -> None:
     """One call per changed block — never batched (a deliberate, confirmed override of
-    PRD §6.5 stage 4, see decisions-log.md 2026-09-23)."""
+    PRD §6.5 stage 4, see decisions-log.md 2026-09-23). `page_context` is the page text already
+    rendered + summarized **once per edit/page event** by the caller (N-52, 1.10.10) and reused
+    across every block, instead of re-summarizing per block."""
     target_block = next((block for block in full_page_blocks if block.id == block_id), None)
     if target_block is None:
         # Block no longer on the page (deleted/moved out from under us between the
@@ -210,8 +224,7 @@ async def process_changed_block(
             )
             return
 
-    # Stage 3 — classification, always with full-page context.
-    full_page_text = _render_full_page_text(full_page_blocks)
+    # Stage 3 — classification, always with full-page context (pre-summarized once per event).
     existing_links = await _existing_links(db, user_id, block_id)
 
     if existing_sync is not None:
@@ -236,9 +249,9 @@ async def process_changed_block(
 
     if not existing_links:
         await _handle_fresh_classification(
-            db, redis, user_id, block_id, notion_page_id, sync_id, full_page_text, target_block
+            db, redis, user_id, block_id, notion_page_id, sync_id, page_context, target_block
         )
     else:
         await _handle_anchored_classification(
-            db, redis, user_id, block_id, notion_page_id, sync_id, full_page_text, target_block, existing_links
+            db, redis, user_id, block_id, notion_page_id, sync_id, page_context, target_block, existing_links
         )

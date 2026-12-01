@@ -59,13 +59,17 @@ async def _complete_text(system_prompt: str, content: str, user_id: uuid_pkg.UUI
     return result.text.strip()
 
 
-async def clamp_item(text: str, user_id: uuid_pkg.UUID) -> str:
-    """An oversized single item (a long message or memory): keep its head and tail verbatim and
-    replace the middle with a short summary (plan §4, N-52 extended from extraction to chat).
-    Items within budget pass through untouched."""
-    if estimate_tokens(text) <= settings.CHAT_MAX_ITEM_TOKENS:
+async def clamp_item(text: str, user_id: uuid_pkg.UUID, max_tokens: int | None = None) -> str:
+    """An oversized single item (a long message, memory, or Notion page): keep its head and tail
+    verbatim and replace the middle with a short summary (plan §4, N-52 — extended from extraction to
+    chat, then to Notion classification via a larger `max_tokens`). Items within budget pass through
+    untouched. `max_tokens` defaults to `CHAT_MAX_ITEM_TOKENS`, resolved at call time so the config
+    stays patchable. The summary sub-call is billed as `call_type="conversation"` for every caller — a
+    minor mis-label on the Notion path, not worth widening this shared helper (1.10.10 §8)."""
+    budget = max_tokens if max_tokens is not None else settings.CHAT_MAX_ITEM_TOKENS
+    if estimate_tokens(text) <= budget:
         return text
-    keep = settings.CHAT_MAX_ITEM_TOKENS * 4 * 2 // 5  # chars kept verbatim at each of head and tail
+    keep = budget * 4 * 2 // 5  # chars kept verbatim at each of head and tail
     head, tail = text[:keep], text[-keep:]
     summary = await _complete_text(CLAMP_SYSTEM_PROMPT, text[keep:-keep], user_id)
     return f"{head}\n…[{summary}]…\n{tail}"

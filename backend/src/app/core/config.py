@@ -310,21 +310,13 @@ class NotionSettings(BaseSettings):
     # (decided 2026-10-07).
     NOTION_RECONCILIATION_ACTIVE_WINDOW_DAYS: int = 30
 
-    # Initial-extraction chunking (page.created path only) — adjustable defaults, not
-    # fixed requirements; see decisions-log.md's 2026-09-23 entry.
-    NOTION_CHUNK_SIZE_BLOCKS: int = 18
-    NOTION_CHUNK_OVERLAP_BLOCKS: int = 4
-    # A page whose chunk count exceeds this is flagged for manual review rather than
-    # partially processed — every chunk call carries the full page text, so total prompt
-    # tokens scale with chunk_count x page_size, not just page_size.
-    NOTION_MAX_CHUNKS_PER_PAGE: int = 20
-
     # Edit-path 3-stage gate, stage 2: Hamming distance (of a 64-bit SimHash) at or below
     # this is treated as a non-meaningful edit (typo/formatting) — no LLM call made.
     NOTION_EDIT_SIMHASH_UNCHANGED_THRESHOLD: int = 3
-    # Initial-extraction cross-chunk dedup: cosine similarity at or above this collapses
-    # two candidate items into one (the higher-confidence one wins).
-    NOTION_DEDUP_SIMILARITY_THRESHOLD: float = 0.90
+    # Classification context (N-52, 1.10.10): a page longer than this is summarized in the middle
+    # (clamp_item), once per edit/page event, and reused across its blocks. Larger than a chat item
+    # (CHAT_MAX_ITEM_TOKENS) because a whole Notion page is the unit here.
+    NOTION_MAX_PAGE_TOKENS: int = 2000
     # "Insufficient context" resolution against existing goals (edit path only).
     NOTION_GOAL_RESOLUTION_SIMILARITY_THRESHOLD: float = 0.80
     NOTION_GOAL_RESOLUTION_MARGIN: float = 0.05

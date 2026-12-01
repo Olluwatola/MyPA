@@ -21,9 +21,11 @@ from ..config import settings
 from ..crypto import decrypt_token
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
+from ..llm.context import clamp_item
 from ..logger import logging
+from .audit import record_notion_page_access
 from .client import fetch_all_blocks_recursive, search_accessible_pages
-from .edit_gate import process_changed_block
+from .edit_gate import process_changed_block, render_full_page_text
 from .initial_extraction import run_initial_extraction
 from .resolution import resolve_user_for_page
 
@@ -58,11 +60,16 @@ async def process_notion_content_updated(ctx: dict[str, Any], page_id: str, upda
         except Exception as exc:
             logger.exception(f"Failed to fetch blocks for Notion page {page_id}")
             raise Retry(defer=_retry_delay_seconds(ctx.get("job_try", 1))) from exc
+        await record_notion_page_access(db, user_id, page_id)  # one access-audit row per page read (§5.3)
 
+        # Render + summarize the page ONCE per event (N-52, 1.10.10), reused across every block.
+        page_context = await clamp_item(
+            render_full_page_text(full_page_blocks), user_id, max_tokens=settings.NOTION_MAX_PAGE_TOKENS
+        )
         redis = ctx["redis"]
         for block_id in updated_block_ids:
             try:
-                await process_changed_block(db, redis, user_id, page_id, block_id, full_page_blocks)
+                await process_changed_block(db, redis, user_id, page_id, block_id, full_page_blocks, page_context)
             except Exception:
                 logger.exception(f"Failed to process changed Notion block {block_id} on page {page_id}")
                 continue
@@ -164,10 +171,14 @@ async def reconcile_notion_connection(db: Any, redis: Any, connection: dict[str,
         except Exception:
             logger.exception(f"Reconciliation: failed to fetch blocks for page {page_id}")
             continue
+        await record_notion_page_access(db, user_id, page_id)  # one access-audit row per page read (§5.3)
 
+        page_context = await clamp_item(
+            render_full_page_text(full_page_blocks), user_id, max_tokens=settings.NOTION_MAX_PAGE_TOKENS
+        )
         for block in full_page_blocks:
             try:
-                await process_changed_block(db, redis, user_id, page_id, block.id, full_page_blocks)
+                await process_changed_block(db, redis, user_id, page_id, block.id, full_page_blocks, page_context)
             except Exception:
                 logger.exception(f"Reconciliation: failed to process block {block.id} on page {page_id}")
                 continue

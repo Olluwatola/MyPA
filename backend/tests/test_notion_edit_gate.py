@@ -31,8 +31,13 @@ def _block(block_id: str, text: str, edited_at: datetime, block_type: str = "par
 
 @pytest.fixture(autouse=True)
 def no_open_goals():
-    """Most tests don't care about goal linking — the user has no open goals."""
-    with patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])) as mock_load:
+    """Most tests don't care about goal linking — the user has no open goals. The decision-log
+    audit write (1.10.10 §5) is stubbed so it doesn't hit the mock DB; see TestClassificationAudit
+    for its own assertions."""
+    with (
+        patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])) as mock_load,
+        patch(f"{MODULE}.record_notion_classification_decision", new=AsyncMock()),
+    ):
         yield mock_load
 
 
@@ -50,7 +55,7 @@ class TestUnchangedTimestamp:
             mock_sync.get = AsyncMock(return_value=existing_sync)
             mock_sync.update = AsyncMock()
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block])
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
 
         mock_classify.assert_not_called()
         mock_sync.update.assert_not_called()
@@ -76,7 +81,7 @@ class TestMinorFingerprintDelta:
             mock_sync.get = AsyncMock(return_value=existing_sync)
             mock_sync.update = AsyncMock()
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block])
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
 
         mock_classify.assert_not_called()
         mock_sync.update.assert_called_once()
@@ -109,7 +114,7 @@ class TestRealChange:
             mock_sync.update = AsyncMock()
             mock_link.get_multi = AsyncMock(return_value={"data": []})
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block])
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
 
         mock_classify.assert_called_once()
         mock_persist.assert_called_once()
@@ -138,7 +143,7 @@ class TestMultiBlockEditEvent:
             mock_link.get_multi = AsyncMock(return_value={"data": []})
 
             for block in blocks:
-                await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", block.id, blocks)
+                await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", block.id, blocks, "page text")
 
         assert mock_classify.call_count == 2
 
@@ -181,7 +186,7 @@ class TestAnchoredWithDeletedTask:
             mock_link.get_multi = AsyncMock(return_value={"data": links})
             mock_tasks.get = AsyncMock(return_value=deleted_task)
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block])
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
 
         mock_fresh.assert_not_called()
         assert "is_deleted" not in mock_tasks.get.call_args.kwargs
@@ -235,7 +240,7 @@ class TestAnchoredWithDeletedTask:
             mock_db.commit = AsyncMock()
             mock_db.rollback = AsyncMock()
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block])
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
 
         mock_update.assert_not_called()
         mock_create.assert_not_called()
@@ -271,7 +276,7 @@ class TestAnchoredWithDeletedGoal:
             mock_link.get_multi = AsyncMock(return_value={"data": links})
             mock_goals.get = AsyncMock(return_value=deleted_goal)
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block])
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
 
         mock_fresh.assert_not_called()
         assert "is_deleted" not in mock_goals.get.call_args.kwargs
@@ -326,7 +331,7 @@ class TestAnchoredWithDeletedGoal:
             mock_db.commit = AsyncMock()
             mock_db.rollback = AsyncMock()
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block])
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
 
         mock_update.assert_not_called()
         mock_create.assert_not_called()
@@ -353,7 +358,7 @@ class TestNotionTaskGoalLink:
             mock_sync.get = AsyncMock(return_value=None)
             mock_sync.create = AsyncMock(return_value={"id": uuid7()})
             mock_link.get_multi = AsyncMock(return_value={"data": []})
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block])
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
         return mock_persist.call_args.args[5], mock_classify
 
     @pytest.mark.asyncio
@@ -380,3 +385,51 @@ class TestNotionTaskGoalLink:
         )
         actions, _ = await self._fresh_actions(mock_db, [item])
         assert actions[0].goal_id is None
+
+
+class TestClassificationAudit:
+    """1.10.10 §5: each classification call leaves exactly one decision-log row (mode + outcome),
+    written via record_notion_classification_decision. (The autouse fixture stubs it; here we
+    re-patch to capture the call.)"""
+
+    @pytest.mark.asyncio
+    async def test_fresh_classification_records_one_decision_row(self, mock_db):
+        block = _block("block-1", "finish the deck", datetime.now(UTC))
+        fresh = NotionFreshClassificationResult(outcome="not_actionable", summary="x", items=[])
+        with (
+            patch(f"{MODULE}.crud_notion_block_sync") as mock_sync,
+            patch(f"{MODULE}.crud_notion_block_link") as mock_link,
+            patch(f"{MODULE}.classify_fresh_block", new=AsyncMock(return_value=fresh)),
+            patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()),
+            patch(f"{MODULE}.record_notion_classification_decision", new=AsyncMock()) as mock_record,
+        ):
+            mock_sync.get = AsyncMock(return_value=None)
+            mock_sync.create = AsyncMock(return_value={"id": uuid7()})
+            mock_link.get_multi = AsyncMock(return_value={"data": []})  # no existing links -> fresh path
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+
+        mock_record.assert_awaited_once()
+        assert mock_record.await_args.kwargs["mode"] == "fresh"
+        assert mock_record.await_args.kwargs["outcome"] == "not_actionable"
+        assert mock_record.await_args.kwargs["items_created"] == 0
+
+    @pytest.mark.asyncio
+    async def test_anchored_classification_records_one_decision_row(self, mock_db):
+        block = _block("block-1", "finish the deck and email the client", datetime.now(UTC))
+        anchored = NotionAnchoredClassificationResult(summary="x", existing_items=[], additional_items=[])
+        with (
+            patch(f"{MODULE}.crud_notion_block_sync") as mock_sync,
+            patch(f"{MODULE}.crud_notion_block_link") as mock_link,
+            patch(f"{MODULE}.crud_tasks") as mock_tasks,
+            patch(f"{MODULE}.reclassify_anchored_block", new=AsyncMock(return_value=anchored)),
+            patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()),
+            patch(f"{MODULE}.record_notion_classification_decision", new=AsyncMock()) as mock_record,
+        ):
+            mock_sync.get = AsyncMock(return_value=None)
+            mock_sync.create = AsyncMock(return_value={"id": uuid7()})
+            mock_link.get_multi = AsyncMock(return_value={"data": [{"item_id": uuid7(), "item_type": "task"}]})
+            mock_tasks.get = AsyncMock(return_value=None)  # existing item gone -> empty existing_items prompt
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+
+        mock_record.assert_awaited_once()
+        assert mock_record.await_args.kwargs["mode"] == "anchored"

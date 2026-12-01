@@ -1,7 +1,7 @@
-"""Unit tests for the initial-extraction orchestrator (page.created path) — the required
-scenarios: a large mocked page split into overlapping chunks with parallel calls, an item
-appearing in two overlapping chunks deduplicated via embedding similarity, and an
-oversized page flagged rather than silently truncated."""
+"""Unit tests for the new-page orchestrator (Feature 1.10.10 — engine #5 folded into #4): a new
+page is classified per block with `classify_fresh_block` (items-only, no clarification), a cheap
+pre-filter skips non-actionable block types before the high-tier call, and every block — classified,
+skipped, or errored — gets a watermark so the edit path sees it as known."""
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
@@ -11,15 +11,15 @@ from uuid6 import uuid7
 
 from src.app.core.notion.client import NotionBlock
 from src.app.core.notion.initial_extraction import run_initial_extraction
-from src.app.schemas.notion_classification import NotionChunkExtractedItem, NotionChunkExtractionResult
+from src.app.schemas.notion_classification import NotionExtractedItem, NotionFreshClassificationResult
 
 MODULE = "src.app.core.notion.initial_extraction"
 
 
-def _block(block_id: str, text: str = "some text") -> NotionBlock:
+def _block(block_id: str, text: str = "some text", block_type: str = "paragraph") -> NotionBlock:
     return NotionBlock(
         id=block_id,
-        type="paragraph",
+        type=block_type,
         plain_text=text,
         last_edited_time=datetime.now(UTC),
         has_children=False,
@@ -28,136 +28,163 @@ def _block(block_id: str, text: str = "some text") -> NotionBlock:
     )
 
 
-def _item(source_block_id: str, title: str, confidence: float = 0.9) -> NotionChunkExtractedItem:
-    return NotionChunkExtractedItem(
-        item_type="task", title=title, confidence=confidence, source_block_id=source_block_id
-    )
+def _actionable(title: str, **kw) -> NotionFreshClassificationResult:
+    item = NotionExtractedItem(item_type="task", title=title, confidence=0.9, **kw)
+    return NotionFreshClassificationResult(outcome="actionable", summary=title, items=[item])
 
 
 @pytest.fixture(autouse=True)
-def no_open_goals():
-    """Most tests don't care about goal linking — the user has no open goals."""
-    with patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])) as mock_load:
+def _patches():
+    """load_open_goals empty by default; clamp_item passes text through (no LLM in unit tests); the
+    audit writes are stubbed so they don't hit the mock DB (asserted in TestNewPageAudit)."""
+    with (
+        patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])) as mock_load,
+        patch(f"{MODULE}.clamp_item", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
+        patch(f"{MODULE}.record_notion_page_access", new=AsyncMock()),
+        patch(f"{MODULE}.record_notion_classification_decision", new=AsyncMock()),
+    ):
         yield mock_load
 
 
-class TestChunkedParallelExtraction:
-    @pytest.mark.asyncio
-    async def test_large_page_is_chunked_and_extracted_in_parallel(self, mock_db):
-        blocks = [_block(str(i)) for i in range(40)]
+def _sync_mock():
+    mock_sync = AsyncMock()
+    mock_sync.get = AsyncMock(return_value=None)
+    mock_sync.create = AsyncMock(return_value={"id": uuid7()})
+    mock_sync.update = AsyncMock()
+    return mock_sync
 
+
+class TestNewPageFold:
+    @pytest.mark.asyncio
+    async def test_classifies_each_actionable_block_and_persists_items(self, mock_db):
+        blocks = [_block("b1", "finish the deck"), _block("b2", "call the client")]
         with (
             patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=blocks)),
-            patch(f"{MODULE}.settings") as mock_settings,
             patch(
-                f"{MODULE}.extract_chunk", new=AsyncMock(return_value=NotionChunkExtractionResult(items=[]))
-            ) as mock_extract,
-            patch(f"{MODULE}.crud_notion_block_sync") as mock_sync,
+                f"{MODULE}.classify_fresh_block",
+                new=AsyncMock(side_effect=[_actionable("Finish deck"), _actionable("Call client")]),
+            ) as mock_classify,
+            patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()) as mock_persist,
+            patch(f"{MODULE}.crud_notion_block_sync", new=_sync_mock()) as mock_sync,
         ):
-            mock_settings.NOTION_CHUNK_SIZE_BLOCKS = 18
-            mock_settings.NOTION_CHUNK_OVERLAP_BLOCKS = 4
-            mock_settings.NOTION_MAX_CHUNKS_PER_PAGE = 20
-            mock_settings.NOTION_DEDUP_SIMILARITY_THRESHOLD = 0.9
-            mock_sync.get = AsyncMock(return_value=None)
-            mock_sync.create = AsyncMock(return_value={"id": uuid7()})
-
             await run_initial_extraction(mock_db, uuid7(), "token", "page-1")
 
-        # 40 blocks / (18-4)=14 step -> chunks at 0,14,28 -> 3 chunks
-        assert mock_extract.call_count == 3
+        assert mock_classify.await_count == 2
+        assert mock_persist.await_count == 2
+        # One item created per block, and every block watermarked.
+        assert len(mock_persist.call_args_list[0].args[5]) == 1
+        assert mock_sync.create.await_count == 2
 
     @pytest.mark.asyncio
-    async def test_duplicate_item_across_overlapping_chunks_is_deduplicated(self, mock_db):
-        blocks = [_block("shared-block", "finish the quarterly deck")]
-
-        # Two chunks both extract the "same" fact from the shared overlapping block —
-        # one at higher confidence.
-        chunk_results = [
-            NotionChunkExtractionResult(items=[_item("shared-block", "Finish the deck", confidence=0.95)]),
-            NotionChunkExtractionResult(items=[_item("shared-block", "Finish deck", confidence=0.80)]),
+    async def test_non_actionable_block_types_are_skipped_but_watermarked(self, mock_db):
+        blocks = [
+            _block("para", "do the thing"),
+            _block("div", "", block_type="divider"),
+            _block("head", "Section title", block_type="heading_1"),
+            _block("empty", "   "),  # whitespace-only
         ]
-
         with (
             patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=blocks)),
-            patch(f"{MODULE}.chunk_blocks", return_value=[blocks, blocks]),
-            patch(f"{MODULE}.extract_chunk", new=AsyncMock(side_effect=chunk_results)),
-            patch(f"{MODULE}.embed_text", new=AsyncMock(side_effect=[[1.0, 0.0], [1.0, 0.0]])),
-            patch(f"{MODULE}.cosine_similarity", return_value=0.99),
-            patch(f"{MODULE}.settings") as mock_settings,
-            patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()) as mock_persist,
-            patch(f"{MODULE}.crud_notion_block_sync") as mock_sync,
+            patch(
+                f"{MODULE}.classify_fresh_block", new=AsyncMock(return_value=_actionable("Do the thing"))
+            ) as mock_classify,
+            patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()),
+            patch(f"{MODULE}.crud_notion_block_sync", new=_sync_mock()) as mock_sync,
         ):
-            mock_settings.NOTION_MAX_CHUNKS_PER_PAGE = 20
-            mock_settings.NOTION_DEDUP_SIMILARITY_THRESHOLD = 0.9
-            mock_sync.get = AsyncMock(return_value=None)
-            mock_sync.create = AsyncMock(return_value={"id": uuid7()})
-
             await run_initial_extraction(mock_db, uuid7(), "token", "page-1")
 
-        # Only ONE block-level persistence call, with exactly one surviving item —
-        # the duplicate (lower-confidence) candidate is dropped, not double-created.
-        mock_persist.assert_called_once()
-        call_args = mock_persist.call_args
-        actions = call_args.args[5] if len(call_args.args) > 5 else call_args.kwargs["actions"]
-        assert len(actions) == 1
-        assert actions[0].title == "Finish the deck"  # the higher-confidence version won
+        # Only the real paragraph is classified; all four blocks still get a watermark.
+        mock_classify.assert_awaited_once()
+        assert mock_sync.create.await_count == 4
 
     @pytest.mark.asyncio
-    async def test_oversized_page_is_flagged_not_silently_truncated(self, mock_db):
-        blocks = [_block(str(i)) for i in range(500)]
-
+    async def test_insufficient_context_on_new_page_creates_nothing_and_never_escalates(self, mock_db):
+        blocks = [_block("b1", "the project")]
+        result = NotionFreshClassificationResult(outcome="insufficient_context", summary="the project", items=[])
         with (
             patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=blocks)),
-            patch(f"{MODULE}.settings") as mock_settings,
-            patch(f"{MODULE}.extract_chunk", new=AsyncMock()) as mock_extract,
+            patch(f"{MODULE}.classify_fresh_block", new=AsyncMock(return_value=result)),
             patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()) as mock_persist,
-            patch(f"{MODULE}.crud_memory_extraction_records") as mock_records,
+            patch(f"{MODULE}.crud_notion_block_sync", new=_sync_mock()),
         ):
-            mock_settings.NOTION_CHUNK_SIZE_BLOCKS = 18
-            mock_settings.NOTION_CHUNK_OVERLAP_BLOCKS = 4
-            mock_settings.NOTION_MAX_CHUNKS_PER_PAGE = 5  # deliberately tiny to force the ceiling
-            mock_records.create = AsyncMock()
-
             await run_initial_extraction(mock_db, uuid7(), "token", "page-1")
 
-        mock_extract.assert_not_called()
-        mock_persist.assert_not_called()
-        mock_records.create.assert_called_once()  # the one flag record, nothing else
-
-
-class TestInitialExtractionGoalLink:
-    """A confident task from a new page is linked to an open goal; open goals are loaded
-    once per page and passed to every chunk call."""
+        # Persisted with NO actions (items-only treats insufficient_context as not-actionable);
+        # there is no clarification path imported here at all.
+        mock_persist.assert_awaited_once()
+        assert mock_persist.call_args.args[5] == []
 
     @pytest.mark.asyncio
-    async def test_open_goals_passed_to_chunks_and_confident_link_kept(self, mock_db):
+    async def test_one_failed_classification_does_not_abort_rest_and_block_still_watermarked(self, mock_db):
+        blocks = [_block("b1", "task one"), _block("b2", "task two")]
+        with (
+            patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=blocks)),
+            patch(
+                f"{MODULE}.classify_fresh_block",
+                new=AsyncMock(side_effect=[RuntimeError("boom"), _actionable("Task two")]),
+            ),
+            patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()) as mock_persist,
+            patch(f"{MODULE}.crud_notion_block_sync", new=_sync_mock()) as mock_sync,
+        ):
+            await run_initial_extraction(mock_db, uuid7(), "token", "page-1")
+
+        # Only the good block persists, but BOTH get a watermark (the failed one via the catch-up loop).
+        mock_persist.assert_awaited_once()
+        assert mock_sync.create.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_empty_page_returns_early(self, mock_db):
+        with (
+            patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.classify_fresh_block", new=AsyncMock()) as mock_classify,
+            patch(f"{MODULE}.crud_notion_block_sync", new=_sync_mock()),
+        ):
+            await run_initial_extraction(mock_db, uuid7(), "token", "page-1")
+        mock_classify.assert_not_awaited()
+
+
+class TestNewPageGoalLink:
+    @pytest.mark.asyncio
+    async def test_open_goals_loaded_once_and_confident_link_kept(self, mock_db):
         goal_id = uuid7()
         open_goals = [{"id": goal_id, "title": "Launch ClientPal", "description": None, "horizon": None}]
         blocks = [_block("b1", "draft the landing page")]
-        linked = NotionChunkExtractedItem(
-            item_type="task",
-            title="Draft landing page",
-            confidence=0.9,
-            source_block_id="b1",
-            goal_ref=1,
-            goal_link_confidence=0.9,
-        )
+        result = _actionable("Draft landing page", goal_ref=1, goal_link_confidence=0.9)
 
         with (
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=open_goals)) as mock_load,
+            patch(f"{MODULE}.clamp_item", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
             patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=blocks)),
-            patch(f"{MODULE}.chunk_blocks", return_value=[blocks]),
-            patch(
-                f"{MODULE}.extract_chunk", new=AsyncMock(return_value=NotionChunkExtractionResult(items=[linked]))
-            ) as mock_extract,
-            patch(f"{MODULE}.embed_text", new=AsyncMock(return_value=[1.0, 0.0])),
+            patch(f"{MODULE}.classify_fresh_block", new=AsyncMock(return_value=result)) as mock_classify,
             patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()) as mock_persist,
-            patch(f"{MODULE}.crud_notion_block_sync") as mock_sync,
+            patch(f"{MODULE}.crud_notion_block_sync", new=_sync_mock()),
         ):
-            mock_sync.get = AsyncMock(return_value=None)
-            mock_sync.create = AsyncMock(return_value={"id": uuid7()})
             await run_initial_extraction(mock_db, uuid7(), "token", "page-1")
 
         mock_load.assert_awaited_once()
-        assert mock_extract.call_args.args[3] == open_goals  # (user_id, page_text, chunk, goals)
+        assert mock_classify.call_args.args[3] == open_goals  # (user_id, page_context, block, goals)
         assert mock_persist.call_args.args[5][0].goal_id == goal_id
+
+
+class TestNewPageAudit:
+    """1.10.10 §5: a new-page run leaves one access-audit row for the page read, and one
+    decision-log row per classified block (mode=new_page)."""
+
+    @pytest.mark.asyncio
+    async def test_records_page_access_once_and_a_decision_per_classified_block(self, mock_db):
+        blocks = [_block("b1", "finish the deck"), _block("div", "", block_type="divider")]
+        with (
+            patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=blocks)),
+            patch(f"{MODULE}.classify_fresh_block", new=AsyncMock(return_value=_actionable("Finish deck"))),
+            patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()),
+            patch(f"{MODULE}.crud_notion_block_sync", new=_sync_mock()),
+            patch(f"{MODULE}.record_notion_page_access", new=AsyncMock()) as mock_access,
+            patch(f"{MODULE}.record_notion_classification_decision", new=AsyncMock()) as mock_decision,
+        ):
+            await run_initial_extraction(mock_db, uuid7(), "token", "page-1")
+
+        mock_access.assert_awaited_once()  # one row per page read, not per block
+        # Only the real block is classified (the divider is pre-filtered) -> one decision row.
+        mock_decision.assert_awaited_once()
+        assert mock_decision.await_args.kwargs["mode"] == "new_page"
+        assert mock_decision.await_args.kwargs["items_created"] == 1

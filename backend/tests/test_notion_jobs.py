@@ -51,6 +51,7 @@ class TestProcessNotionContentUpdated:
             patch(f"{MODULE}.local_session") as mock_session_factory,
             patch(f"{MODULE}.resolve_user_for_page", new=AsyncMock(return_value=(uuid7(), "token"))),
             patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.record_notion_page_access", new=AsyncMock()) as mock_access,
             patch(
                 f"{MODULE}.process_changed_block", new=AsyncMock(side_effect=[RuntimeError("boom"), None])
             ) as mock_process,
@@ -60,6 +61,7 @@ class TestProcessNotionContentUpdated:
             await process_notion_content_updated(ctx, "page-1", ["block-1", "block-2"])
 
         assert mock_process.call_count == 2
+        mock_access.assert_awaited_once()  # one access-audit row per page read (1.10.10 §5.3)
 
     @pytest.mark.asyncio
     async def test_fetch_failure_raises_retry(self):

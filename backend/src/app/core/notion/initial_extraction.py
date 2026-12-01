@@ -1,149 +1,94 @@
-"""Initial-extraction orchestrator (`page.created` path) — chunks a new page's blocks,
-runs one extraction call per chunk in parallel, deduplicates candidate items across
-overlapping chunks via embedding similarity (MyPA's existing infra — explicitly not an
-LLM pairwise-comparison call, since that's only needed by systems with no embeddings
-available at all), and fails loud rather than silently truncating a page too large to
-safely cover. See decisions-log.md's 2026-09-23 entry for the full design rationale.
+"""Initial-extraction orchestrator (`page.created` / new-page path).
+
+Feature 1.10.10 folds engine #5 into #4: instead of a separate chunk/parallel/embedding-dedup
+engine, a new page reuses #4's per-block `classify_fresh_block` — one high-tier call per actionable
+block, in parallel, over the page text summarized **once** (N-52). It runs **items-only**: a
+brand-new page never fires clarification, so `insufficient_context` is treated as not-actionable
+(keeping #5's behaviour). A cheap block-type pre-filter skips the obviously non-actionable blocks
+(empty / divider / heading / media) before spending a high-tier call; skipped and no-item blocks
+still get a watermark, so a later real edit on them is seen by the edit path's stage-1 gate.
 """
 
 import asyncio
 import uuid as uuid_pkg
-from collections import defaultdict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
 from ...crud.crud_notion_block_sync import crud_notion_block_sync
-from ...schemas.memory_extraction_record import MemoryExtractionRecordCreate
 from ...schemas.notion_block_sync import NotionBlockSyncCreateInternal
-from ...schemas.notion_classification import NotionChunkExtractedItem
 from ..config import settings
-from ..goals.context import load_open_goals, resolve_goal_link
-from ..llm.embedding_model import embed_text
-from ..llm.notion_initial_extraction import extract_chunk
-from ..llm.similarity import cosine_similarity
+from ..goals.context import load_open_goals
+from ..llm.context import clamp_item
+from ..llm.notion_classification import classify_fresh_block
 from ..logger import logging
-from .chunking import chunk_blocks
-from .client import NotionBlock, extract_plain_text, fetch_all_blocks_recursive
-from .persistence import NotionPersistenceAction, persist_notion_block_outcome
+from .audit import record_notion_classification_decision, record_notion_page_access
+from .client import NotionBlock, fetch_all_blocks_recursive
+from .edit_gate import item_to_create_action, render_full_page_text
+from .persistence import persist_notion_block_outcome
 from .simhash import compute_simhash
 
 logger = logging.getLogger(__name__)
 
-
-async def _flag_oversized_page(db: AsyncSession, user_id: uuid_pkg.UUID, page_id: str, chunk_count: int) -> None:
-    logger.error(f"Notion page {page_id} exceeds the {settings.NOTION_MAX_CHUNKS_PER_PAGE}-chunk ceiling — flagged.")
-    await crud_memory_extraction_records.create(
-        db=db,
-        object=MemoryExtractionRecordCreate(
-            user_id=user_id,
-            source_type="notion",
-            source_channel=None,
-            summary=(
-                f"Notion page {page_id} has {chunk_count} chunks, exceeding the "
-                f"{settings.NOTION_MAX_CHUNKS_PER_PAGE}-chunk ceiling — flagged for manual review, "
-                "not processed."
-            ),
-            tasks=[],
-        ),
-    )
+# Block types that never carry an actionable commitment — skipped before the high-tier call on the
+# new-page path only (the edit path's 3-stage gate already filters trivial changes, so no pre-filter
+# there). shortcut: a task written AS a heading is skipped; upgrade if users report missed heading-tasks.
+_NON_ACTIONABLE_TYPES = frozenset(
+    {"divider", "heading_1", "heading_2", "heading_3", "image", "file", "video", "bookmark", "equation"}
+)
 
 
-async def _dedup_items(
-    items: list[NotionChunkExtractedItem],
-) -> list[NotionChunkExtractedItem]:
-    """Sorts by confidence descending, greedily accepts each candidate whose embedding
-    isn't near-duplicate (>= threshold cosine similarity) of any already-accepted item —
-    the higher-confidence version of a fact appearing in two overlapping chunks wins."""
-    ordered = sorted(items, key=lambda item: item.confidence, reverse=True)
-    accepted: list[NotionChunkExtractedItem] = []
-    accepted_embeddings: list[list[float]] = []
-
-    for item in ordered:
-        embedding = await embed_text(f"{item.title}. {item.description or ''}")
-        is_duplicate = any(
-            cosine_similarity(embedding, other) >= settings.NOTION_DEDUP_SIMILARITY_THRESHOLD
-            for other in accepted_embeddings
-        )
-        if not is_duplicate:
-            accepted.append(item)
-            accepted_embeddings.append(embedding)
-    return accepted
+def _is_actionable_candidate(block: NotionBlock) -> bool:
+    return bool(block.plain_text.strip()) and block.type not in _NON_ACTIONABLE_TYPES
 
 
 async def run_initial_extraction(db: AsyncSession, user_id: uuid_pkg.UUID, access_token: str, page_id: str) -> None:
     blocks = await fetch_all_blocks_recursive(access_token, page_id)
+    await record_notion_page_access(db, user_id, page_id)  # one access-audit row per page read (§5.3)
     if not blocks:
         return
 
-    chunks = chunk_blocks(blocks)
-    if len(chunks) > settings.NOTION_MAX_CHUNKS_PER_PAGE:
-        await _flag_oversized_page(db, user_id, page_id, len(chunks))
-        return
-
-    full_page_text = "\n".join(block.plain_text for block in blocks if block.plain_text)
-    # Loaded once per page, so a confident task can be linked to one of them. A goal created
-    # from this same page can't be linked (it doesn't exist yet) — open item N-29.
+    # Summarized once per page (N-52), reused across every block's classification call.
+    page_context = await clamp_item(
+        render_full_page_text(blocks), user_id, max_tokens=settings.NOTION_MAX_PAGE_TOKENS
+    )
+    # Loaded once per page, so a confident task can be linked to one of them. A goal created from this
+    # same page can't be linked (it doesn't exist yet) — open item N-29.
     open_goals = await load_open_goals(db, user_id)
 
+    candidates = [block for block in blocks if _is_actionable_candidate(block)]
     results = await asyncio.gather(
-        *(extract_chunk(user_id, full_page_text, chunk, open_goals) for chunk in chunks), return_exceptions=True
+        *(classify_fresh_block(user_id, page_context, block, open_goals) for block in candidates),
+        return_exceptions=True,
     )
 
-    all_items: list[NotionChunkExtractedItem] = []
-    for chunk, result in zip(chunks, results, strict=True):
+    classified_ids: set[str] = set()
+    for block, result in zip(candidates, results, strict=True):
         if isinstance(result, BaseException):
-            chunk_block_ids = [block.id for block in chunk]
             logger.error(
-                f"Notion chunk extraction failed for page {page_id}, blocks {chunk_block_ids}", exc_info=result
+                f"Notion new-page classification failed for block {block.id} on page {page_id}", exc_info=result
             )
             continue
-        all_items.extend(result.items)
-
-    accepted_items = await _dedup_items(all_items)
-
-    items_by_block: dict[str, list[NotionChunkExtractedItem]] = defaultdict(list)
-    for item in accepted_items:
-        items_by_block[item.source_block_id].append(item)
-
-    blocks_by_id: dict[str, NotionBlock] = {block.id: block for block in blocks}
-
-    for block_id, items in items_by_block.items():
-        block = blocks_by_id.get(block_id)
-        if block is None:
-            continue
+        classified_ids.add(block.id)
+        # Items-only: a new page never escalates — insufficient_context is treated as not-actionable.
+        actions = (
+            [item_to_create_action(item, open_goals) for item in result.items]
+            if result.outcome == "actionable"
+            else []
+        )
         try:
-            actions = [
-                NotionPersistenceAction(
-                    kind="create",
-                    item_type=item.item_type,
-                    title=item.title,
-                    description=item.description,
-                    due_date=item.due_date,
-                    urgency=item.urgency,
-                    effort_level=item.effort_level,
-                    horizon=item.horizon,
-                    confidence=item.confidence,
-                    goal_id=(
-                        resolve_goal_link(item.goal_ref, item.goal_link_confidence, open_goals)
-                        if item.item_type == "task"
-                        else None
-                    ),
-                )
-                for item in items
-            ]
-            block_summary = extract_plain_text(block.raw)
-            await persist_notion_block_outcome(db, user_id, block_id, page_id, block_summary, actions)
+            await persist_notion_block_outcome(db, user_id, block.id, page_id, result.summary, actions)
             await _write_watermark(db, user_id, page_id, block)
+            await record_notion_classification_decision(
+                db, user_id, mode="new_page", block_id=block.id, outcome=result.outcome, items_created=len(actions)
+            )
         except Exception:
-            logger.exception(f"Failed to persist Notion initial-extraction outcome for block {block_id}")
+            logger.exception(f"Failed to persist Notion initial-extraction outcome for block {block.id}")
             continue
 
-    # Blocks that produced no accepted items still get a watermark, so the edit-path's
-    # stage-1 gate sees them as "already known" going forward rather than treating their
-    # NEXT real edit as a brand-new, never-seen block.
+    # Every block NOT successfully classified (pre-filtered, or its call errored) still gets a
+    # watermark, so the edit path treats its next real edit as a known block, not a brand-new one.
     for block in blocks:
-        if block.id not in items_by_block:
+        if block.id not in classified_ids:
             try:
                 await _write_watermark(db, user_id, page_id, block)
             except Exception:
@@ -152,11 +97,10 @@ async def run_initial_extraction(db: AsyncSession, user_id: uuid_pkg.UUID, acces
 
 
 async def _write_watermark(db: AsyncSession, user_id: uuid_pkg.UUID, page_id: str, block: NotionBlock) -> None:
-    """`page_id` is always the top-level shared page — passed down explicitly rather
-    than derived from `block.parent`, since a nested block's own `parent` is its
-    immediate containing block, not the page (see `notion_block_sync`'s `(user_id,
-    notion_page_id)` index, which reconciliation needs to pull every tracked block for
-    ONE PAGE, not one immediate-parent block)."""
+    """`page_id` is always the top-level shared page — passed down explicitly rather than derived from
+    `block.parent`, since a nested block's own `parent` is its immediate containing block, not the page
+    (see `notion_block_sync`'s `(user_id, notion_page_id)` index, which reconciliation needs to pull
+    every tracked block for ONE PAGE, not one immediate-parent block)."""
     existing = await crud_notion_block_sync.get(db=db, user_id=user_id, notion_block_id=block.id)
     fingerprint = compute_simhash(block.plain_text)
     if existing:

@@ -26,8 +26,14 @@ from . import service
 from .provider import LlmMessage, LlmProviderResponseFormat
 from .validation_retry import run_with_validation_retry
 
-# Shared with notion_initial_extraction.py — the same linking rule everywhere the AI
-# creates a Notion task (core/goals/context.py::resolve_goal_link decides what's kept).
+# The classification prompt + procedure version (D-11): one constant covers both the fresh and
+# anchored prompts (and the new-page path, which reuses the fresh classifier) — bump when either
+# prompt changes meaningfully. Stored on each ai_decision_log row (§5), not on a Notion table.
+# Same single-constant shape as EXTRACTION_PROMPT_VERSION.
+NOTION_CLASSIFICATION_PROMPT_VERSION = "notion-classification@1"
+
+# Shared linking rule everywhere the AI creates a Notion task
+# (core/goals/context.py::resolve_goal_link decides what's kept).
 GOAL_LINK_INSTRUCTIONS = (
     "For a TASK only, if one of the user's listed open goals is clearly what it serves, set goal_ref "
     "to that goal's number and goal_link_confidence honestly; otherwise leave both empty, and never "
