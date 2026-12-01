@@ -3,6 +3,7 @@ for these; only the Pub/Sub client itself gets the SDK exception, see pubsub.py)
 """
 
 import base64
+from html.parser import HTMLParser
 from typing import Any
 
 import httpx
@@ -123,19 +124,57 @@ def parse_gmail_message(message: dict[str, Any]) -> str:
 
 
 def _extract_body(payload: dict[str, Any]) -> str:
-    if payload.get("mimeType") == "text/plain" and payload.get("body", {}).get("data"):
-        return _decode_body(payload["body"]["data"])
-
-    for part in payload.get("parts", []) or []:
-        if part.get("mimeType") == "text/plain" and part.get("body", {}).get("data"):
-            return _decode_body(part["body"]["data"])
-
-    for part in payload.get("parts", []) or []:
-        nested = _extract_body(part)
-        if nested:
-            return nested
-
+    """Prefer plain text anywhere in the MIME tree; fall back to the HTML part stripped to text so
+    an HTML-only email (N-53) doesn't reach extraction with an empty body."""
+    plain = _find_part(payload, "text/plain")
+    if plain:
+        return plain
+    html = _find_part(payload, "text/html")
+    if html:
+        return _html_to_text(html)
     return ""
+
+
+def _find_part(payload: dict[str, Any], mime_type: str) -> str:
+    """First decoded body of `mime_type` found depth-first (handles nested multipart/alternative)."""
+    if payload.get("mimeType") == mime_type and payload.get("body", {}).get("data"):
+        return _decode_body(payload["body"]["data"])
+    for part in payload.get("parts", []) or []:
+        found = _find_part(part, mime_type)
+        if found:
+            return found
+    return ""
+
+
+class _HtmlTextExtractor(HTMLParser):
+    """Collects text nodes, dropping <script>/<style> content. shortcut: whitespace-collapsed to one
+    blob — no table/list structure; add a real HTML lib only if real emails turn out messy."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._chunks: list[str] = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in ("script", "style"):
+            self._skip_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("script", "style") and self._skip_depth:
+            self._skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip_depth:
+            self._chunks.append(data)
+
+    def text(self) -> str:
+        return " ".join("".join(self._chunks).split())
+
+
+def _html_to_text(html: str) -> str:
+    parser = _HtmlTextExtractor()
+    parser.feed(html)
+    return parser.text()
 
 
 def _decode_body(data: str) -> str:
