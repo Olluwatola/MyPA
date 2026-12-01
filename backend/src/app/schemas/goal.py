@@ -115,6 +115,12 @@ class SuggestedGoal(BaseModel):
     title: Annotated[str, Field(min_length=1, max_length=255)]
     description: str | None = None
     horizon: GoalHorizon | None = None
+    # Set by the downstream classify pass (core/goals/onboarding.py) when this candidate
+    # near-duplicates one of the user's OPEN goals: the checklist shows it as "extend goal X"
+    # and the apply path enriches that goal instead of creating a new one (1.10.9 / N-56). The
+    # synthesis model never fills it; it round-trips through the JSONB + client POST, so the
+    # apply path re-validates it is the user's own open goal before trusting it.
+    extends_goal_id: uuid_pkg.UUID | None = None
 
 
 class GoalSynthesisResult(BaseModel):

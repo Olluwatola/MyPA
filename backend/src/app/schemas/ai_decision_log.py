@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 class AiDecisionLogCreateInternal(BaseModel):
     user_id: uuid_pkg.UUID
-    conversation_id: uuid_pkg.UUID
+    conversation_id: uuid_pkg.UUID | None = None  # None for engines with no conversation (1.10.10)
     prompt_version: str
     steps: int
     verified: bool
@@ -25,7 +25,7 @@ class AiDecisionLogDelete(BaseModel):
 class AiDecisionLogRead(BaseModel):
     id: uuid_pkg.UUID
     user_id: uuid_pkg.UUID
-    conversation_id: uuid_pkg.UUID
+    conversation_id: uuid_pkg.UUID | None
     prompt_version: str
     steps: int
     verified: bool
