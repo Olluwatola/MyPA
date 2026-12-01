@@ -160,3 +160,20 @@ class TestParseGmailMessage:
         content = parse_gmail_message(message)
 
         assert "Nested body" in content
+
+    def test_html_only_email_falls_back_to_stripped_text(self):
+        """An HTML-only email (no text/plain) still yields readable text, not an empty body (N-53)."""
+        html = "<html><head><style>p{color:red}</style></head><body><p>Call Sarah about the invoice.</p></body></html>"
+        encoded = base64.urlsafe_b64encode(html.encode()).decode().rstrip("=")
+        message = {
+            "payload": {
+                "mimeType": "multipart/alternative",
+                "headers": [{"name": "Subject", "value": "S"}, {"name": "From", "value": "f@example.com"}],
+                "parts": [{"mimeType": "text/html", "body": {"data": encoded}}],
+            }
+        }
+
+        content = parse_gmail_message(message)
+
+        assert "Call Sarah about the invoice." in content
+        assert "color:red" not in content  # <style> content dropped

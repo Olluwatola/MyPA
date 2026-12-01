@@ -10,7 +10,7 @@ import pytest
 from uuid6 import uuid7
 
 from src.app.core.llm.provider import LlmCompletionResult, LlmMessage, LlmProviderCompletionRequest, LlmUsage
-from src.app.core.llm.service import LlmService
+from src.app.core.llm.service import BudgetExceededError, LlmService
 
 
 class FakeProvider:
@@ -61,3 +61,53 @@ class TestLlmService:
                 await service.complete(
                     tier="high", messages=[LlmMessage(role="user", content="hi")], user_id=uuid7(), call_type="agent"
                 )
+
+
+class TestDailyTokenCap:
+    """The cap gate (Feature 1.10.10.a): refuse at/over the cap before the provider call; `_tokens_used_today`
+    is patched so these stay DB-free (it opens its own session against the 1.14 ledger)."""
+
+    def _service(self):
+        return LlmService(providers={"high": FakeProvider("high")})
+
+    async def _complete(self, service):
+        return await service.complete(
+            tier="high", messages=[LlmMessage(role="user", content="hi")], user_id=uuid7(), call_type="agent"
+        )
+
+    @pytest.mark.asyncio
+    async def test_over_cap_refuses_before_provider_call(self):
+        service = self._service()
+        with (
+            patch("src.app.core.llm.service.settings.LLM_DAILY_TOKEN_CAP", 1000),
+            patch("src.app.core.llm.service._tokens_used_today", new=AsyncMock(return_value=1000)),
+            patch("src.app.core.llm.service.record_usage", new=AsyncMock()) as record,
+        ):
+            with pytest.raises(BudgetExceededError):
+                await self._complete(service)
+        # Refused before the provider was touched and nothing was recorded.
+        assert service._providers["high"].received_request is None
+        record.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_under_cap_passes(self):
+        service = self._service()
+        with (
+            patch("src.app.core.llm.service.settings.LLM_DAILY_TOKEN_CAP", 1000),
+            patch("src.app.core.llm.service._tokens_used_today", new=AsyncMock(return_value=999)),
+            patch("src.app.core.llm.service.record_usage", new=AsyncMock()),
+        ):
+            result = await self._complete(service)
+        assert result.text == "response from high"
+
+    @pytest.mark.asyncio
+    async def test_cap_zero_never_triggers_and_never_reads_usage(self):
+        service = self._service()
+        with (
+            patch("src.app.core.llm.service.settings.LLM_DAILY_TOKEN_CAP", 0),
+            patch("src.app.core.llm.service._tokens_used_today", new=AsyncMock()) as used,
+            patch("src.app.core.llm.service.record_usage", new=AsyncMock()),
+        ):
+            result = await self._complete(service)
+        assert result.text == "response from high"
+        used.assert_not_awaited()  # short-circuited, so no ledger SUM on the hot path when disabled

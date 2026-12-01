@@ -197,6 +197,12 @@ class LlmTierSettings(BaseSettings):
     # branch just for one provider profile.
     OLLAMA_API_KEY: SecretStr = SecretStr("ollama")
 
+    # Per-user daily token cap, enforced in LlmService.complete before the provider call
+    # (Feature 1.10.10.a). 0 = disabled (default) so local/Ollama dev is never gated — the ledger
+    # still counts Ollama tokens though cost is $0. Set a real value in production. UTC-day grain
+    # (reuses usage_today's coarse SUM); a per-zone reset can follow if wanted.
+    LLM_DAILY_TOKEN_CAP: int = 0
+
 
 class MemorySettings(BaseSettings):
     EMBEDDING_MODEL_NAME: str = "sentence-transformers/all-MiniLM-L6-v2"

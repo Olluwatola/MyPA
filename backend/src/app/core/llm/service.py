@@ -8,6 +8,8 @@ fails, it fails.
 import uuid as uuid_pkg
 
 from ...schemas.llm_usage import LlmCallType
+from ..config import settings
+from ..db.database import local_session
 from .provider import (
     LlmCompletionResult,
     LlmMessage,
@@ -18,7 +20,20 @@ from .provider import (
     LlmToolChoice,
     ToolDefinition,
 )
-from .usage import record_usage
+from .usage import record_usage, usage_today
+
+
+class BudgetExceededError(Exception):
+    """The user has spent at least their daily token cap; `complete()` refuses before the provider
+    call (Feature 1.10.10.a). Background callers catch-and-defer; the chat path replies with a fixed
+    limit message."""
+
+
+async def _tokens_used_today(user_id: uuid_pkg.UUID) -> int:
+    """Own short-lived session (same pattern as `record_usage`), so the cap gate needs no caller
+    signature change. The ledger SUM is the source of truth — no separate counter."""
+    async with local_session() as db:
+        return (await usage_today(db, user_id)).tokens
 
 
 class LlmService:
@@ -40,6 +55,10 @@ class LlmService:
         # `user_id` + `call_type` are required and keyword-only, so the type checker forces every
         # call site to attribute its usage — the gateway records one ledger row per real call here
         # (Feature 1.14), catching every retry with no per-site logic.
+        cap = settings.LLM_DAILY_TOKEN_CAP
+        if cap > 0 and await _tokens_used_today(user_id) >= cap:
+            raise BudgetExceededError(f"user {user_id} reached the daily token cap ({cap})")
+
         provider = self._providers[tier]
         result = await provider.complete(
             LlmProviderCompletionRequest(

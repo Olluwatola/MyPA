@@ -98,6 +98,38 @@ class TestProcessTelegramMessage:
         ctx["redis"].enqueue_job.assert_any_call("send_telegram_message", 42, "a reply", None)
 
     @pytest.mark.asyncio
+    async def test_budget_cap_sends_fixed_limit_reply(self, mock_db):
+        """A BudgetExceededError from the reply path is caught and the user still gets a reply —
+        the fixed daily-limit message, stored and sent like any other (Feature 1.10.10.a)."""
+        user_id, conversation_id, link_id = uuid7(), uuid7(), uuid7()
+        with (
+            patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
+            patch(f"{MODULE}.cache", new=_mock_cache_lock_available()),
+            patch(f"{MODULE}.crud_messages") as mock_crud,
+            patch(f"{MODULE}.crud_users") as mock_users,
+            patch(f"{MODULE}.crud_telegram_link") as mock_link,
+            patch(
+                f"{MODULE}.resolve_target_conversation",
+                new=AsyncMock(return_value={"id": conversation_id, "kind": "user_started"}),
+            ),
+            patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
+            patch(
+                f"{MODULE}.generate_chat_reply",
+                new=AsyncMock(side_effect=jobs.BudgetExceededError("capped")),
+            ),
+        ):
+            mock_crud.create = AsyncMock()
+            mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
+            mock_link.get = AsyncMock(return_value={"id": link_id, "telegram_chat_id": 42})
+            ctx = {"redis": AsyncMock()}
+
+            await jobs.process_telegram_message(ctx, str(user_id), 42, "hello there")
+
+        assistant = mock_crud.create.call_args_list[1].kwargs["object"]
+        assert assistant.role == "assistant" and assistant.content == jobs.DAILY_LIMIT_REPLY
+        ctx["redis"].enqueue_job.assert_any_call("send_telegram_message", 42, jobs.DAILY_LIMIT_REPLY, None)
+
+    @pytest.mark.asyncio
     async def test_clarification_turn_does_not_enqueue_extraction(self, mock_db):
         """A clarification reply resolves an existing Notion block, not the user's own commitments —
         so it never arms the extraction debounce (same precedent as not extracting assistant text)."""

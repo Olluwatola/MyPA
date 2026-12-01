@@ -32,6 +32,8 @@ from ..llm.chat import (
     load_tool_grants,
     record_agent_decision,
 )
+from ..llm.conversation import ConversationReply
+from ..llm.service import BudgetExceededError
 from ..logger import logging
 from ..memory.extraction_jobs import extraction_job_id
 from ..utils import cache
@@ -115,7 +117,13 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                     _defer_by=settings.CHAT_EXTRACTION_IDLE_SECONDS,
                 )
 
-            reply = await generate_chat_reply(db, user_uuid, conversation_id)
+            try:
+                reply = await generate_chat_reply(db, user_uuid, conversation_id)
+            except BudgetExceededError:
+                # Daily token cap hit mid-turn (Feature 1.10.10.a). Reply with a fixed message —
+                # same fixed-reply-fallback shape as the briefing-pick catch below.
+                logger.info(f"User {user_id} hit the daily token cap; sending the fixed limit reply.")
+                reply = ConversationReply(text=DAILY_LIMIT_REPLY)
             reply_text = reply.text
             if reply.briefing_pick is not None and reply.briefing is not None:
                 # A typed answer to today's briefing (decided 2026-10-07). The reply itself is
@@ -152,6 +160,8 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
     finally:
         await cache.client.delete(lock_key)
 
+
+DAILY_LIMIT_REPLY = "You've reached today's AI usage limit. Please try again tomorrow."
 
 BRIEFING_GONE_TOAST = "That briefing is no longer available."
 PICK_TOASTS = {
