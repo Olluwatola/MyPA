@@ -45,6 +45,10 @@ class Task(Base, UUIDMixin, TimestampMixin, SoftDeleteMixin):
     effort_level: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
 
     urgency: Mapped[str] = mapped_column(String(10), default="medium")  # low | medium | high
+    # One-line grounded reason the manual-create AI guess returns per rated field (engine-9 fix 2),
+    # shown in the UI on hover/detail. Written only when the guess fills that blank field; null otherwise.
+    urgency_reason: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    effort_level_reason: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
     urgency_manually_set: Mapped[bool] = mapped_column(Boolean, default=False)
     effort_level_manually_set: Mapped[bool] = mapped_column(Boolean, default=False)
     title_manually_set: Mapped[bool] = mapped_column(Boolean, default=False)
