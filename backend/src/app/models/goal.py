@@ -41,6 +41,8 @@ class Goal(Base, UUIDMixin, TimestampMixin, SoftDeleteMixin):
         UUID(as_uuid=True), ForeignKey("memory_extraction_record.id", ondelete="SET NULL"), nullable=True, default=None
     )
     horizon: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)  # short_term | long_term
+    # One-line grounded reason for the AI/short-circuit horizon guess (1.10.13), surfaced on hover.
+    horizon_reason: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
     target_date: Mapped[date | None] = mapped_column(Date, nullable=True, default=None)
 
     title_manually_set: Mapped[bool] = mapped_column(Boolean, default=False)

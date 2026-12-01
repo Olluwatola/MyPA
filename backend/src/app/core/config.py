@@ -243,6 +243,16 @@ class GoalSettings(BaseSettings):
     TASK_GOAL_LINK_CONFIDENCE_THRESHOLD: float = 0.7
 
 
+class GoalHorizonSettings(BaseSettings):
+    # Feature 1.10.13 — the manual-create horizon guess (engine #10). A set target_date is
+    # decisive: within this many months → short_term in code with no LLM call; further out →
+    # long_term. Only a missing target_date reaches the `medium` model.
+    GOAL_HORIZON_SHORT_TERM_MONTHS: int = 4
+    # Cap on learned preferences fed into the horizon matrix (bounded like the briefing; other
+    # open goals reuse GOAL_CONTEXT_MAX_OPEN_GOALS via load_open_goals).
+    GOAL_HORIZON_PREFERENCES_LIMIT: int = 8
+
+
 class ChatAgentSettings(BaseSettings):
     # Token budget for the verbatim recent chat history (the "tail") before older turns fold into
     # the conversation's running summary. Driven by a char/4 estimate (core/llm/context.py), so
@@ -355,6 +365,7 @@ class Settings(
     MemorySettings,
     TaskSettings,
     GoalSettings,
+    GoalHorizonSettings,
     ChatAgentSettings,
     BriefingSettings,
     TokenEncryptionSettings,

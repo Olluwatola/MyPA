@@ -36,6 +36,7 @@ class GoalRead(BaseModel):
     status: GoalStatus
     source: GoalSource
     horizon: GoalHorizon | None = None
+    horizon_reason: str | None = None  # the AI/short-circuit's one-line reason (1.10.13), shown on hover
     target_date: date | None = None
     memory_record_id: uuid_pkg.UUID | None = None
     created_at: datetime
@@ -101,9 +102,12 @@ class GoalDeletedRead(BaseModel):
 
 
 class GoalHorizonGuess(BaseModel):
-    """LLM structured output for the manual-create horizon guess (core/goals/jobs.py)."""
+    """LLM structured output for the manual-create horizon guess (core/goals/jobs.py). Also the
+    in-code shape the `target_date` short-circuit returns (1.10.13). `horizon_reason` is a one-line
+    grounded explanation surfaced on hover/detail."""
 
     horizon: GoalHorizon | None = None
+    horizon_reason: str | None = None
 
 
 # -------------- onboarding goal-suggestion shapes --------------
