@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from src.app.core.integrations.google_calendar import (
+    calendar_create_event,
     calendar_list_events,
     calendar_stop_watch,
     calendar_watch,
@@ -66,6 +67,22 @@ class TestCalendarListEvents:
             events = await calendar_list_events("token", now, now + timedelta(days=14))
 
         assert events == []
+
+
+class TestCalendarCreateEvent:
+    @pytest.mark.asyncio
+    async def test_posts_a_timed_event_and_returns_its_id(self):
+        mock_post = AsyncMock(return_value=make_response(200, {"id": "created-1"}))
+        start = datetime(2026, 12, 2, 14, 0, tzinfo=UTC)
+        end = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            event_id = await calendar_create_event("token", start, end, "Draft the proposal")
+
+        assert event_id == "created-1"
+        body = mock_post.call_args.kwargs["json"]
+        assert body["summary"] == "Draft the proposal"
+        assert body["start"]["dateTime"] == start.isoformat()
+        assert body["end"]["dateTime"] == end.isoformat()
 
 
 class TestParseCalendarEvent:

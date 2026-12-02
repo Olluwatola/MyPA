@@ -407,6 +407,12 @@ class TestNavCallbackRouting:
             await jobs.process_telegram_callback({"redis": AsyncMock()}, str(uuid7()), 42, "cq-1", "chats:page:0")
         mock_nav.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_scr_callback_routes_to_scouring_handler(self):
+        with patch(f"{MODULE}._handle_scouring_callback", new=AsyncMock()) as mock_scouring:
+            await jobs.process_telegram_callback({"redis": AsyncMock()}, str(uuid7()), 42, "cq-1", f"scr:{uuid7()}:1")
+        mock_scouring.assert_awaited_once()
+
 
 def _awaiting_run(user_id, conversation_id, tool="create_task") -> dict:
     return {

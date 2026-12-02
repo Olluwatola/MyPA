@@ -81,6 +81,32 @@ async def calendar_list_events(access_token: str, time_min: datetime, time_max: 
     return events
 
 
+async def calendar_create_event(access_token: str, start: datetime, end: datetime, summary: str) -> str:
+    """Insert one timed event on the user's primary calendar; returns the created event's id. The one
+    WRITE primitive in this module (the rest read/watch) — used when a Free-Time Scouring suggestion
+    is accepted (Feature 1.12). `start`/`end` must be timezone-aware (their offset rides the ISO
+    string, so Google places the event at the right instant)."""
+    async with httpx.AsyncClient() as client:
+
+        async def _call() -> httpx.Response:
+            return await client.post(
+                CALENDAR_EVENTS_BASE,
+                headers=_headers(access_token),
+                json={
+                    "summary": summary,
+                    "start": {"dateTime": start.isoformat()},
+                    "end": {"dateTime": end.isoformat()},
+                },
+                timeout=30.0,
+            )
+
+        response = await execute_with_retry(_call, retryable_status_codes=RETRYABLE_STATUS_CODES)
+    response.raise_for_status()
+    data: dict[str, Any] = response.json()
+    event_id: str = data["id"]
+    return event_id
+
+
 def parse_calendar_event(event: dict[str, Any]) -> str:
     summary = event.get("summary", "(no title)")
     description = event.get("description", "")

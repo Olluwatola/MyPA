@@ -58,3 +58,8 @@ class User(Base, UUIDMixin, TimestampMixin):
     briefing_time: Mapped[time] = mapped_column(Time, server_default=text("'07:00'"), default=time(7, 0))
     briefing_telegram_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
     last_briefing_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+
+    # Free-Time Scouring settings (Feature 1.12), mirroring the briefing pair. `scouring_telegram_enabled`
+    # is read in one place only (core/scouring/jobs.py) so 1.13 can fold it into the per-type switch.
+    scouring_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    scouring_telegram_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)

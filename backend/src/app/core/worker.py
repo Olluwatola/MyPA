@@ -34,6 +34,7 @@ from .llm.embedding_model import init_embedding_model
 from .memory.extraction_jobs import run_conversation_extraction, sweep_stale_conversation_extractions
 from .notion.completion_sync import sync_status_to_notion
 from .notion.jobs import process_notion_content_updated, reconcile_notion_pages, run_notion_initial_extraction
+from .scouring.jobs import apply_scouring_choice, enqueue_due_scouring, run_scouring_scan
 from .setup import build_llm_service
 from .tasks.jobs import TASK_FIELD_GUESS_MAX_TRIES, guess_task_fields
 from .telegram.jobs import (
@@ -100,6 +101,12 @@ class WorkerSettings:
         # its own (decided 2026-10-07), so the whole job gets the same 30 min as onboarding.
         func(run_morning_briefing, max_tries=BRIEFING_MAX_TRIES, timeout=BRIEFING_JOB_TIMEOUT_SECONDS),
         func(send_briefing_follow_up, max_tries=BRIEFING_FOLLOW_UP_MAX_TRIES),
+        # A failed scan propagates uncaught (ARQ won't retry) — the next 5-min tick re-scans, and the
+        # calendar read is already HTTP-retried inside calendar_list_events.
+        func(run_scouring_scan, max_tries=1),
+        # Idempotent (guards on scheduled_event_id) and the calendar create is HTTP-retried inside;
+        # max_tries=1 so a job retry can never double-book the user's calendar (Feature 1.12 risk).
+        func(apply_scouring_choice, max_tries=1),
     ]
     cron_jobs = [
         cron(pull_gmail_pubsub_notifications, second={0, 15, 30, 45}),  # every 15s
@@ -108,6 +115,7 @@ class WorkerSettings:
         # just-in-time re-check before each briefing instead (core/notion/jobs.py).
         cron(reconcile_notion_pages, hour=5, minute=0),  # daily, arbitrary time
         cron(enqueue_due_briefings, minute=set(range(0, 60, 5))),  # every 5 min
+        cron(enqueue_due_scouring, minute=set(range(0, 60, 5))),  # every 5 min (Feature 1.12)
         # Crash backstop for the debounced memory extraction (Feature 1.10.8): catches conversations
         # whose in-flight idle timer was lost to a worker restart. Coarser than the 5-min idle window.
         cron(sweep_stale_conversation_extractions, minute={0, 15, 30, 45}),  # every 15 min

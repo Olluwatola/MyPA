@@ -39,6 +39,8 @@ from ..llm.conversation import ConversationReply
 from ..llm.service import BudgetExceededError
 from ..logger import logging
 from ..memory.extraction_jobs import extraction_job_id
+from ..scouring.picks import CALLBACK_PREFIX as SCOURING_CALLBACK_PREFIX
+from ..scouring.picks import parse_scouring_callback, record_scouring_pick
 from ..utils import cache
 from .client import telegram_answer_callback_query, telegram_send_message
 from .navigation import NAV_PREFIX, handle_nav_callback
@@ -230,6 +232,42 @@ async def _handle_briefing_callback(user_id: str, callback_query_id: str, data: 
     await telegram_answer_callback_query(callback_query_id, toast)
 
 
+SCOURING_GONE_TOAST = "That suggestion is no longer available."
+
+
+def _scouring_toast(message: dict[str, Any], option_id: str, outcome: str) -> str:
+    if outcome == "already_answered":
+        return "You already answered this one."
+    if outcome == "invalid_option":
+        return "That option isn't available."
+    label = next((o["label"] for o in message["options"] or [] if o["id"] == option_id), None)
+    is_task = (message["payload"] or {}).get("option_tasks", {}).get(option_id) is not None
+    return f"Scheduled: {label}" if is_task and label else "Enjoy the break."
+
+
+async def _handle_scouring_callback(user_id: str, callback_query_id: str, data: str, redis: Any) -> None:
+    """A tap on a Free-Time Scouring suggestion (`scr:<message id>:<option id>`, Feature 1.12). A task
+    option resolves the message and enqueues the calendar write; Rest just resolves."""
+    parsed = parse_scouring_callback(data)
+    if parsed is None:
+        await telegram_answer_callback_query(callback_query_id)
+        return
+    message_id, option_id = parsed
+    user_uuid = uuid_pkg.UUID(user_id)
+
+    async with local_session() as db:
+        message = await crud_messages.get(
+            db=db, id=message_id, user_id=user_uuid, type="scouring_suggestion", schema_to_select=MessageRead
+        )
+        if not message:
+            await telegram_answer_callback_query(callback_query_id, SCOURING_GONE_TOAST)
+            return
+        outcome = await record_scouring_pick(
+            db, user_uuid, message, option_id=option_id, channel="telegram", apply_queue=redis
+        )
+    await telegram_answer_callback_query(callback_query_id, _scouring_toast(message, option_id, outcome))
+
+
 async def process_telegram_callback(
     ctx: dict[str, Any], user_id: str, chat_id: int, callback_query_id: str, data: str
 ) -> None:
@@ -240,6 +278,9 @@ async def process_telegram_callback(
     (The old Notion-clarification goal quick-pick is gone — clarification is a conversation now, #6.)"""
     if data.startswith(CALLBACK_PREFIX):
         await _handle_briefing_callback(user_id, callback_query_id, data, ctx["redis"])
+        return
+    if data.startswith(SCOURING_CALLBACK_PREFIX):
+        await _handle_scouring_callback(user_id, callback_query_id, data, ctx["redis"])
         return
     if data.startswith(ASK_CALLBACK_PREFIX):
         await _handle_agent_ask(ctx, user_id, chat_id, callback_query_id, data)

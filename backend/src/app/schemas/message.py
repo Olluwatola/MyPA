@@ -67,6 +67,18 @@ class InterruptPayload(BaseModel):
     multiselect: bool = False
 
 
+class ScouringPayload(BaseModel):
+    """Payload for a `type="scouring_suggestion"` message (Feature 1.12): the free-time gap being
+    offered, and per option id the task behind it — None for the Rest option and the ambient wellness
+    option (which create nothing). `extra="forbid"` keeps it disjoint from the other payload types."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    gap_start: datetime
+    gap_end: datetime
+    option_tasks: dict[str, uuid_pkg.UUID | None]
+
+
 class BriefingPickDraft(BaseModel):
     """Set by the chat reply step when the user's message answers today's briefing:
     `option` = it picks one of the directions (`option_id` = that direction's id),
@@ -90,8 +102,8 @@ class MessageBase(BaseModel):
     type: MessageType
     channel: MessageChannel
     content: str
-    # Briefings and 1.11 interrupts carry a payload; 1.12 adds its type to this union.
-    payload: BriefingPayload | InterruptPayload | None = None
+    # Briefings, 1.11 interrupts and 1.12 scouring suggestions each carry their own payload type.
+    payload: BriefingPayload | InterruptPayload | ScouringPayload | None = None
     options: list[FeedOption] | None = None
     reply_to_id: uuid_pkg.UUID | None = None
     # The suspended agent run an interrupt message answers (Feature 1.11); null for every other type.
@@ -146,7 +158,7 @@ class MessageRead(BaseModel):
     type: MessageType
     channel: MessageChannel
     content: str
-    payload: BriefingPayload | InterruptPayload | None = None
+    payload: BriefingPayload | InterruptPayload | ScouringPayload | None = None
     options: list[FeedOption] | None = None
     reply_to_id: uuid_pkg.UUID | None = None
     agent_run_id: uuid_pkg.UUID | None = None

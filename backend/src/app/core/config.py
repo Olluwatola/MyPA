@@ -302,6 +302,17 @@ class BriefingSettings(BaseSettings):
     BRIEFING_CORRECTIONS_LIMIT: int = 10
 
 
+class ScouringSettings(BaseSettings):
+    # Free-Time Scouring (Feature 1.12). The scan looks ahead this many hours for a free gap of at
+    # least SCOURING_MIN_GAP_MINUTES, and offers one task per effort level + Rest (≤4 options). The
+    # dedupe reads the user's most recent scouring messages to skip a gap already suggested (no new
+    # table). The scan interval itself is the cron in core/worker.py (every 5 min, like the briefing).
+    SCOURING_MIN_GAP_MINUTES: int = 30
+    SCOURING_LOOKAHEAD_HOURS: int = 12
+    SCOURING_MAX_OPTIONS: int = 4
+    SCOURING_DEDUPE_LOOKBACK: int = 20
+
+
 class TaskFieldSettings(BaseSettings):
     # Contextual task-field guess (1.10.12). The one new cap this engine owns: how many of the
     # user's own sticky-flagged tasks are sampled as "how they've rated before" (newest first).
@@ -376,6 +387,7 @@ class Settings(
     GoalHorizonSettings,
     ChatAgentSettings,
     BriefingSettings,
+    ScouringSettings,
     TaskFieldSettings,
     TokenEncryptionSettings,
     GoogleIntegrationSettings,
