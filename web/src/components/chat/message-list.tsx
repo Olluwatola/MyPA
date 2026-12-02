@@ -39,7 +39,7 @@ export function MessageList({ messages, timeZone, liveIds, onRetry }: MessageLis
   );
 }
 
-function MessageItem({
+export function MessageItem({
   message,
   timeZone,
   grouped,

@@ -8,6 +8,9 @@ import { navigation } from "@/test/navigation-mock";
 import { renderWithProviders } from "@/test/render";
 import { API, server } from "@/test/server";
 import { ChatView } from "./chat-view";
+import { stubVirtualViewport } from "./virtual-test-env";
+
+stubVirtualViewport();
 
 function render(search = "") {
   navigation.pathname = "/chat";

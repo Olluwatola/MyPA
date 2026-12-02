@@ -1,16 +1,20 @@
 "use client";
 
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownIcon, MessageCircleIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { EmptyState } from "@/components/empty-state";
 import { useTimeZone } from "@/lib/auth/use-session";
+import { continuesGroup } from "@/lib/chat/format";
 import { messagesOf, useConversationMessages, useSendMessage, type Message, PENDING_ID_PREFIX } from "@/lib/chat/queries";
 import { Composer } from "./composer";
 import { FeedSkeleton } from "./feed-skeleton";
-import { MessageList } from "./message-list";
+import { MessageItem } from "./message-list";
 
 const STICK_THRESHOLD_PX = 120;
+/** First-paint row height; real heights replace it via `measureElement` (variable bubbles/cards/pills). */
+const ESTIMATED_ROW_PX = 72;
 
 type ChatFeedProps = {
   conversationId: string;
@@ -21,10 +25,12 @@ type ChatFeedProps = {
 };
 
 /**
- * One conversation's thread: upward-paginated history, the message list, and the composer.
+ * One conversation's thread: upward-paginated history, a virtualized message list, and the composer.
  *
- * shortcut: windowed `useInfiniteQuery` (every loaded page stays mounted), not true virtualization —
- * fine at Phase-1 volume. Upgrade to a virtual list (e.g. @tanstack/virtual) if threads grow large.
+ * Only the visible rows mount (`@tanstack/react-virtual`). The subtle scroll behaviour is delegated
+ * to the virtualizer: `anchorTo: "end"` keeps the first visible message pinned when older pages
+ * prepend and stays glued to the newest row as heights are measured; `scrollEndThreshold` is the
+ * "near the bottom" window for sticking and the jump pill (design-system §7.1).
  */
 export function ChatFeed({ conversationId, liveIds, initialMessage, onInitialSent }: ChatFeedProps) {
   const timeZone = useTimeZone();
@@ -47,47 +53,45 @@ export function ChatFeed({ conversationId, liveIds, initialMessage, onInitialSen
   }, [initialMessage]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const prevHeight = useRef(0);
   const prevLastId = useRef<string | null>(null);
   const [showJump, setShowJump] = useState(false);
 
-  const nearBottom = () => {
-    const el = scrollRef.current;
-    if (!el) return true;
-    return el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD_PX;
-  };
+  const virtualizer = useVirtualizer({
+    count: messages.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ESTIMATED_ROW_PX,
+    // Stable keys so measurements and the anchor survive older pages prepending (ids shift indices).
+    getItemKey: (index) => messages[index].id,
+    anchorTo: "end",
+    scrollEndThreshold: STICK_THRESHOLD_PX,
+    paddingStart: 16,
+    paddingEnd: 16,
+    gap: 12,
+    overscan: 8,
+  });
 
-  // DOM-only (no state) so it's safe to call from layout effects without cascading renders.
-  const jumpDom = useCallback(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, []);
-
-  const scrollToBottom = () => {
-    jumpDom();
-    setShowJump(false);
-  };
-
-  // New message at the bottom: stick only if the user is already near the bottom, else offer a pill.
+  // New message at the bottom: stick only if the user is already near the bottom (own/user turns
+  // always stick), else offer a pill. The viewport is glued to the end by the virtualizer.
   useLayoutEffect(() => {
     const last = messages[messages.length - 1];
     if (!last || last.id === prevLastId.current) return;
-    const ownOrNear = last.id.startsWith(PENDING_ID_PREFIX) || last.role === "user" || nearBottom();
+    const ownOrNear = last.id.startsWith(PENDING_ID_PREFIX) || last.role === "user" || virtualizer.isAtEnd();
     prevLastId.current = last.id;
-    if (ownOrNear) jumpDom();
-    // Defer the pill out of the effect body (react-hooks/set-state-in-effect).
-    else requestAnimationFrame(() => setShowJump(true));
-  }, [messages, jumpDom]);
-
-  // Prepending older pages must not jump the viewport: keep the first visible message in place.
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (prevHeight.current && el.scrollHeight > prevHeight.current && el.scrollTop < STICK_THRESHOLD_PX) {
-      el.scrollTop += el.scrollHeight - prevHeight.current;
+    if (ownOrNear) {
+      virtualizer.scrollToEnd();
+      setShowJump(false);
+    } else {
+      // Defer the pill out of the effect body (react-hooks/set-state-in-effect).
+      requestAnimationFrame(() => setShowJump(true));
     }
-    prevHeight.current = el.scrollHeight;
-  }, [messages]);
+  }, [messages, virtualizer]);
+
+  // Land at the bottom once the conversation's first page has loaded (ChatFeed remounts per thread,
+  // so this also covers switching conversations).
+  useLayoutEffect(() => {
+    if (!query.isLoading && messages.length > 0) virtualizer.scrollToEnd();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query.isLoading]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -95,29 +99,64 @@ export function ChatFeed({ conversationId, liveIds, initialMessage, onInitialSen
     if (el.scrollTop < STICK_THRESHOLD_PX && query.hasNextPage && !query.isFetchingNextPage) {
       query.fetchNextPage();
     }
-    if (nearBottom()) setShowJump(false);
+    if (virtualizer.isAtEnd()) setShowJump(false);
   };
 
-  useLayoutEffect(() => {
-    // Land at the bottom once the conversation's first page has loaded (DOM write only).
-    if (!query.isLoading) jumpDom();
-  }, [query.isLoading, conversationId, jumpDom]);
+  const scrollToBottom = () => {
+    virtualizer.scrollToEnd();
+    setShowJump(false);
+  };
 
   const retry = (message: Message) => send.mutate({ content: message.content, tempId: message.id });
 
   return (
     <div className="relative flex h-full flex-col">
-      <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[42rem] flex-col gap-3 px-4 py-4">
-          {query.isFetchingNextPage && <FeedSkeleton rows={1} />}
+      <div ref={scrollRef} onScroll={onScroll} className="relative flex-1 overflow-y-auto">
+        {/* Older-page spinner, overlaid so it doesn't shift the virtual coordinate space. */}
+        {query.isFetchingNextPage && (
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 mx-auto w-full max-w-[42rem] px-4 py-4">
+            <FeedSkeleton rows={1} />
+          </div>
+        )}
+        <div className="mx-auto w-full max-w-[42rem] px-4">
           {query.isLoading ? (
-            <FeedSkeleton rows={3} />
+            <div className="py-4">
+              <FeedSkeleton rows={3} />
+            </div>
           ) : messages.length === 0 ? (
-            <EmptyState icon={MessageCircleIcon} title="Nothing yet.">
-              Your briefings and questions will show up here. You can also just start typing.
-            </EmptyState>
+            <div className="py-4">
+              <EmptyState icon={MessageCircleIcon} title="Nothing yet.">
+                Your briefings and questions will show up here. You can also just start typing.
+              </EmptyState>
+            </div>
           ) : (
-            <MessageList messages={messages} timeZone={timeZone} liveIds={liveIds} onRetry={retry} />
+            <div
+              role="log"
+              aria-live="polite"
+              className="relative w-full"
+              style={{ height: virtualizer.getTotalSize() }}
+            >
+              {virtualizer.getVirtualItems().map((item) => {
+                const message = messages[item.index];
+                return (
+                  <div
+                    key={item.key}
+                    data-index={item.index}
+                    ref={virtualizer.measureElement}
+                    className="absolute left-0 top-0 w-full"
+                    style={{ transform: `translateY(${item.start}px)` }}
+                  >
+                    <MessageItem
+                      message={message}
+                      timeZone={timeZone}
+                      grouped={continuesGroup(message, messages[item.index - 1])}
+                      live={liveIds?.has(message.id)}
+                      onRetry={retry}
+                    />
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       </div>
