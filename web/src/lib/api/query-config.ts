@@ -42,6 +42,14 @@ export const queryKeys = {
     detail: (id: string) => ["tasks", "detail", id],
     byGoal: (goalId: string) => ["tasks", "byGoal", goalId],
   },
+  conversations: {
+    all: ["conversations"],
+    list: ["conversations", "list"],
+  },
+  feed: {
+    all: ["feed"],
+    conversation: (id: string) => ["feed", "conversation", id],
+  },
 } as const;
 
 /** Never retry a 4xx (it won't change); retry network errors and 5xx up to twice. */
