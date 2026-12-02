@@ -101,6 +101,27 @@ describe("IntegrationsSection", () => {
     expect(await screen.findByText("Reconnect required")).toBeInTheDocument();
   });
 
+  it("shows the Reconnect-required badge on a Google row whose token the provider rejected", async () => {
+    const dead = { connected: true, account: "ada@example.com", connected_at: null, needs_reconnect: true };
+    serve({ ...notConnected(), email: dead });
+    renderWithProviders(<IntegrationsSection />);
+
+    const emailRow = await screen.findByRole("group", { name: "Email" });
+    expect(within(emailRow).getByText("Reconnect required")).toBeInTheDocument();
+    expect(within(emailRow).queryByText("ada@example.com")).not.toBeInTheDocument();
+  });
+
+  it("shows the Reconnect-required badge on the Notion row when needs_reconnect is set", async () => {
+    serve({
+      ...notConnected(),
+      notion: { connected: true, workspace_name: "Ada's", shared_page_count: 2, needs_reconnect: true },
+    });
+    renderWithProviders(<IntegrationsSection />);
+
+    const notionRow = await screen.findByRole("group", { name: "Notion" });
+    expect(within(notionRow).getByText("Reconnect required")).toBeInTheDocument();
+  });
+
   it("shows plain 'Connected' for a healthy linked Telegram", async () => {
     serve(
       { ...notConnected(), telegram: { connected: true, linked_at: null } },

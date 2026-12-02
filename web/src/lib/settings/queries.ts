@@ -1,7 +1,14 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from "@tanstack/react-query";
 import { useState } from "react";
+import { toast } from "sonner";
 
 import { api } from "@/lib/api/client";
 import { errorMessage, unwrap } from "@/lib/api/errors";
@@ -151,5 +158,85 @@ export function useUpdateBriefingSettings() {
       if (context?.previous) queryClient.setQueryData(briefingSettingsKey, context.previous);
     },
     onSuccess: (data) => queryClient.setQueryData(briefingSettingsKey, data),
+  });
+}
+
+// ---------------------------------------------------------------- account
+
+export type PasswordChangeRequest = components["schemas"]["PasswordChangeRequest"];
+
+/** Changes the password. `meta.inlineError` skips the global toast — the form maps 401/400 itself. */
+export function useChangePassword() {
+  return useMutation({
+    mutationFn: async (body: PasswordChangeRequest) => unwrap(await api.PATCH("/api/v1/users/me/password", { body })),
+    meta: { inlineError: true },
+  });
+}
+
+/** Permanently deletes the account; the caller signs out and redirects. */
+export function useDeleteAccount() {
+  return useMutation({
+    mutationFn: async () => unwrap(await api.DELETE("/api/v1/users/me")),
+  });
+}
+
+// ---------------------------------------------------------------- memory (privacy)
+
+type MemoryPage = components["schemas"]["PaginatedListResponse_MemoryItemRead_"];
+export type MemoryItem = components["schemas"]["MemoryItemRead"];
+
+export const memoryListKey = ["memory", "list"] as const;
+
+const MEMORY_PAGE_SIZE = 50;
+
+export function useMemoryList() {
+  return useInfiniteQuery({
+    queryKey: memoryListKey,
+    queryFn: async ({ pageParam }) =>
+      unwrap(
+        await api.GET("/api/v1/memory", {
+          params: { query: { page: pageParam, items_per_page: MEMORY_PAGE_SIZE } },
+        }),
+      ),
+    initialPageParam: 1,
+    getNextPageParam: (last: MemoryPage, _all, lastPageParam: number) =>
+      last.has_more ? lastPageParam + 1 : undefined,
+    // Memory only changes through this screen and background extraction; the app's own deletes update
+    // the cache directly, so it's treated as session-stable.
+    staleTime: STALE_TIME.session,
+  });
+}
+
+/** Removes one item optimistically from the list; the global mutation toast covers a failure. */
+export function useDeleteMemoryItem() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) =>
+      unwrap(await api.DELETE("/api/v1/memory/{memory_id}", { params: { path: { memory_id: id } } })),
+    onMutate: async (id) => {
+      await queryClient.cancelQueries({ queryKey: memoryListKey });
+      const previous = queryClient.getQueryData<InfiniteData<MemoryPage>>(memoryListKey);
+      queryClient.setQueryData<InfiniteData<MemoryPage>>(memoryListKey, (data) =>
+        data
+          ? { ...data, pages: data.pages.map((page) => ({ ...page, data: page.data.filter((item) => item.id !== id) })) }
+          : data,
+      );
+      return { previous };
+    },
+    onError: (_error, _id, context) => {
+      if (context?.previous) queryClient.setQueryData(memoryListKey, context.previous);
+    },
+  });
+}
+
+/** Clears all memory; the returned count goes in the success toast and the list is re-fetched. */
+export function useClearMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => unwrap(await api.DELETE("/api/v1/memory")),
+    onSuccess: ({ deleted }) => {
+      queryClient.invalidateQueries({ queryKey: memoryListKey });
+      toast.success(`Cleared ${deleted} ${deleted === 1 ? "item" : "items"} from memory`);
+    },
   });
 }

@@ -120,7 +120,15 @@ export function IntegrationsSection() {
           icon={MailIcon}
           name="Email"
           status={
-            email.connected ? <ConnectedStatus label={email.account ?? "Connected"} /> : <NotConnectedStatus />
+            email.connected ? (
+              email.needs_reconnect ? (
+                <ReconnectStatus />
+              ) : (
+                <ConnectedStatus label={email.account ?? "Connected"} />
+              )
+            ) : (
+              <NotConnectedStatus />
+            )
           }
           action={
             email.connected ? (
@@ -141,7 +149,13 @@ export function IntegrationsSection() {
         <IntegrationRow
           icon={CalendarDaysIcon}
           name="Calendar"
-          status={calendar.connected ? <ConnectedStatus label="Connected" /> : <NotConnectedStatus />}
+          status={
+            calendar.connected ? (
+              calendar.needs_reconnect ? <ReconnectStatus /> : <ConnectedStatus label="Connected" />
+            ) : (
+              <NotConnectedStatus />
+            )
+          }
           action={
             calendar.connected ? (
               <DisconnectButton
@@ -199,7 +213,11 @@ export function IntegrationsSection() {
           name="Notion"
           status={
             notionStatus.connected ? (
-              <ConnectedStatus label={notionStatus.workspace_name ?? "Connected"} />
+              notionStatus.needs_reconnect ? (
+                <ReconnectStatus />
+              ) : (
+                <ConnectedStatus label={notionStatus.workspace_name ?? "Connected"} />
+              )
             ) : (
               <NotConnectedStatus />
             )

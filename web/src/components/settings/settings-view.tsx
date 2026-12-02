@@ -4,12 +4,12 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 
-import { LogoutButton } from "@/components/logout-button";
 import { useSearchNavigate } from "@/lib/use-search-state";
+import { AccountSection } from "./account-section";
 import { BriefingSection } from "./briefing-section";
 import { IntegrationsSection } from "./integrations-section";
 import { NotificationsSection } from "./notifications-section";
-import { SettingsSection } from "./section";
+import { PrivacySection } from "./privacy-section";
 
 const PROVIDER_NAME: Record<string, string> = { google: "Google", notion: "Notion" };
 
@@ -46,9 +46,8 @@ export function SettingsView() {
       <IntegrationsSection />
       <NotificationsSection />
       <BriefingSection />
-      <SettingsSection id="account" title="Account">
-        <LogoutButton />
-      </SettingsSection>
+      <PrivacySection />
+      <AccountSection />
     </div>
   );
 }
