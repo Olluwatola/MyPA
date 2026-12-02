@@ -1,20 +1,26 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 
-import { LogoutButton } from "@/components/logout-button";
+import { SettingsRowsSkeleton, SettingsSection } from "@/components/settings/section";
+import { SettingsView } from "@/components/settings/settings-view";
 
 export const metadata: Metadata = { title: "Settings · MyPA" };
 
-// Only "Log out" until F1.7 (settings).
+function SettingsSkeleton() {
+  return (
+    <div className="mx-auto flex w-full max-w-2xl flex-col gap-8 px-4 py-4 md:py-8">
+      <SettingsSection id="integrations" title="Integrations">
+        <SettingsRowsSkeleton rows={4} />
+      </SettingsSection>
+    </div>
+  );
+}
+
+// Suspense: SettingsView reads the OAuth-callback params from the URL (useSearchParams).
 export default function SettingsPage() {
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-8">
-      <h1 className="font-serif text-title font-medium">Settings</h1>
-      <section aria-labelledby="account-heading" className="flex flex-col items-start gap-3">
-        <h2 id="account-heading" className="text-heading font-semibold">
-          Account
-        </h2>
-        <LogoutButton />
-      </section>
-    </div>
+    <Suspense fallback={<SettingsSkeleton />}>
+      <SettingsView />
+    </Suspense>
   );
 }
