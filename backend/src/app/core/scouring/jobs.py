@@ -36,6 +36,7 @@ from ..db.database import local_session
 from ..integrations.google_calendar import calendar_create_event, calendar_list_events
 from ..integrations.token_refresh import get_valid_access_token
 from ..logger import logging
+from ..notifications.preferences import telegram_type_enabled
 from ..telegram.client import build_inline_keyboard
 from .audit import record_scouring_audit
 from .candidates import bucket_candidates
@@ -178,10 +179,10 @@ async def _save_scouring(
 async def _deliver_scouring_to_telegram(
     db: AsyncSession, redis: ArqRedis, user: Mapping[str, Any], row: dict[str, Any]
 ) -> None:
-    """The ONE place `scouring_telegram_enabled` is read, so 1.13 can swap it for the per-type
-    notification switch here. Snaps the Telegram head to the conversation so a typed reply routes
-    here; one button per option (`scr:` callback)."""
-    if not user["scouring_telegram_enabled"]:
+    """Telegram delivery is gated per notification type through the unified preference read
+    (Feature 1.13). Snaps the Telegram head to the conversation so a typed reply routes here; one
+    button per option (`scr:` callback)."""
+    if not telegram_type_enabled(user, "scouring"):
         return
     link = await crud_telegram_link.get(db=db, user_id=user["id"])
     if not link:

@@ -302,6 +302,13 @@ class BriefingSettings(BaseSettings):
     BRIEFING_CORRECTIONS_LIMIT: int = 10
 
 
+class NotificationSettings(BaseSettings):
+    # Feature 1.13: the Telegram channel is reported unhealthy once this many consecutive send
+    # failures pile up on the link (the send job already tracks the count). Surface-only — the
+    # channel is never auto-disabled (§1 call 3).
+    NOTIFICATION_UNHEALTHY_AFTER_FAILURES: int = 3
+
+
 class ScouringSettings(BaseSettings):
     # Free-Time Scouring (Feature 1.12). The scan looks ahead this many hours for a free gap of at
     # least SCOURING_MIN_GAP_MINUTES, and offers one task per effort level + Rest (≤4 options). The
@@ -387,6 +394,7 @@ class Settings(
     GoalHorizonSettings,
     ChatAgentSettings,
     BriefingSettings,
+    NotificationSettings,
     ScouringSettings,
     TaskFieldSettings,
     TokenEncryptionSettings,

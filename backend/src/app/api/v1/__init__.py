@@ -9,6 +9,7 @@ from .integrations_status import router as integrations_status_router
 from .login import router as login_router
 from .logout import router as logout_router
 from .memory import router as memory_router
+from .notifications import router as notifications_router
 from .oauth_google import router as oauth_google_router
 from .onboarding import router as onboarding_router
 from .ready import router as ready_router
@@ -41,4 +42,5 @@ router.include_router(tasks_router)
 router.include_router(goals_router)
 router.include_router(feed_router)
 router.include_router(briefing_router)
+router.include_router(notifications_router)
 router.include_router(usage_router)

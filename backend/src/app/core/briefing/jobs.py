@@ -38,6 +38,7 @@ from ..llm.briefing import call_briefing_llm, reflect_briefing
 from ..llm.chat import generate_chat_reply
 from ..llm.context import load_preferences
 from ..logger import logging
+from ..notifications.preferences import telegram_type_enabled
 from ..notion.jobs import reconcile_notion_for_user
 from ..telegram.client import build_inline_keyboard
 from .audit import record_briefing_audit
@@ -181,9 +182,9 @@ async def _save_briefing(
 
 
 async def _deliver_to_telegram(db: AsyncSession, redis: ArqRedis, user: Mapping[str, Any], row: dict[str, Any]) -> None:
-    """The ONE place `briefing_telegram_enabled` is read, so Feature 1.13 can swap it for the
-    per-type notification switch here. One button per direction."""
-    if not user["briefing_telegram_enabled"]:
+    """Telegram delivery is gated per notification type through the unified preference read
+    (Feature 1.13). One button per direction."""
+    if not telegram_type_enabled(user, "briefing"):
         return
     link = await crud_telegram_link.get(db=db, user_id=user["id"])
     if not link:
