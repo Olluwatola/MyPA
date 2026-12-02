@@ -31,6 +31,7 @@ function itemMeta(item: MemoryItem, timeZone: string): string {
 
 function MemoryRow({ item, timeZone }: { item: MemoryItem; timeZone: string }) {
   const deleteItem = useDeleteMemoryItem();
+  const [open, setOpen] = useState(false);
   return (
     <li className="flex items-start justify-between gap-4 border-b border-border py-3 last:border-b-0">
       <div className="flex min-w-0 flex-col gap-0.5">
@@ -43,7 +44,7 @@ function MemoryRow({ item, timeZone }: { item: MemoryItem; timeZone: string }) {
         className="size-8 shrink-0 text-ink-2"
         aria-label="Delete memory item"
         disabled={deleteItem.isPending}
-        onClick={() => item.id && deleteItem.mutate(item.id)}
+        onClick={() => setOpen(true)}
       >
         {deleteItem.isPending ? (
           <Loader2Icon aria-hidden className="animate-spin" />
@@ -51,6 +52,14 @@ function MemoryRow({ item, timeZone }: { item: MemoryItem; timeZone: string }) {
           <Trash2Icon aria-hidden className="size-4" />
         )}
       </Button>
+      <ConfirmDialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Delete this memory item?"
+        description="MyPA will forget this. It can't be undone."
+        confirmLabel="Delete"
+        onConfirm={() => item.id && deleteItem.mutate(item.id)}
+      />
     </li>
   );
 }

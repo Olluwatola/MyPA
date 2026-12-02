@@ -62,6 +62,7 @@ describe("PrivacySection", () => {
 
     const row = (await screen.findByText("Prefers morning meetings")).closest("li")!;
     await userEvent.click(within(row).getByRole("button", { name: "Delete memory item" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
 
     await waitFor(() => expect(screen.queryByText("Prefers morning meetings")).not.toBeInTheDocument());
     expect(deletes).toEqual(["mem-1"]);
