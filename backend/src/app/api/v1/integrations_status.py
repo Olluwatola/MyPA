@@ -35,6 +35,9 @@ async def read_integration_status(
                 "connected": True,
                 "account": connection["external_account_identifier"],
                 "connected_at": connection["connected_at"],
+                # The query already filters revoked_at IS NULL, so a live row with a set
+                # reconnect_required_at is a dead-token connection the user must re-grant.
+                "needs_reconnect": connection["reconnect_required_at"] is not None,
             }
             if connection
             else {"connected": False}

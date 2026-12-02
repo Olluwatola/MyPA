@@ -191,6 +191,8 @@ async def _upsert_connection(
                 "external_account_identifier": external_account_identifier,
                 "connected_at": connected_at,
                 "revoked_at": None,
+                # A fresh grant clears any prior dead-token flag — the reconnect is the recovery.
+                "reconnect_required_at": None,
             },
             id=existing["id"],
         )

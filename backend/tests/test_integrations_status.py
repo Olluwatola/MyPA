@@ -40,7 +40,11 @@ class TestReadIntegrationStatus:
     @pytest.mark.asyncio
     async def test_everything_connected(self, mock_db, current_user_dict):
         connected_at = datetime.now(UTC)
-        google_row = {"external_account_identifier": "ada@example.com", "connected_at": connected_at}
+        google_row = {
+            "external_account_identifier": "ada@example.com",
+            "connected_at": connected_at,
+            "reconnect_required_at": None,
+        }
 
         with (
             patch(f"{MODULE}.crud_integration_connections") as mock_google_crud,
@@ -57,6 +61,7 @@ class TestReadIntegrationStatus:
 
         status = IntegrationStatusRead.model_validate(result)
         assert status.email.connected and status.email.account == "ada@example.com"
+        assert not status.email.needs_reconnect and not status.notion.needs_reconnect
         assert status.calendar.connected
         assert status.telegram.connected and status.telegram.linked_at == connected_at
         assert status.notion.connected
@@ -72,3 +77,28 @@ class TestReadIntegrationStatus:
             "user_id": current_user_dict["id"],
             "revoked_at": None,
         }
+
+    @pytest.mark.asyncio
+    async def test_dead_token_shows_needs_reconnect(self, mock_db, current_user_dict):
+        """A live (non-revoked) row with reconnect_required_at set is connected-but-unhealthy."""
+        google_row = {
+            "external_account_identifier": "ada@example.com",
+            "connected_at": datetime.now(UTC),
+            "reconnect_required_at": datetime.now(UTC),
+        }
+        with (
+            patch(f"{MODULE}.crud_integration_connections") as mock_google_crud,
+            patch(f"{MODULE}.crud_telegram_link") as mock_telegram_crud,
+            patch(f"{MODULE}.crud_notion_connection") as mock_notion_crud,
+            patch(f"{MODULE}.crud_notion_shared_page") as mock_pages_crud,
+        ):
+            mock_google_crud.get = AsyncMock(return_value=google_row)
+            mock_telegram_crud.get = AsyncMock(return_value=None)
+            mock_notion_crud.get = AsyncMock(return_value=None)
+            mock_pages_crud.count = AsyncMock()
+
+            result = await read_integration_status(current_user=current_user_dict, db=mock_db)
+
+        status = IntegrationStatusRead.model_validate(result)
+        assert status.email.connected and status.email.needs_reconnect
+        assert status.calendar.connected and status.calendar.needs_reconnect

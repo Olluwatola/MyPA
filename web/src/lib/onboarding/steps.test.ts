@@ -8,12 +8,12 @@ function withGoogle(overrides: Partial<IntegrationStatus> = {}): IntegrationStat
 }
 
 const telegramLinked = { telegram: { connected: true, linked_at: "2026-10-04T09:00:00Z" } };
-const notionConnected = { notion: { connected: true, shared_page_count: 3 } };
+const notionConnected = { notion: { connected: true, shared_page_count: 3, needs_reconnect: false } };
 
 describe("firstOpenStep", () => {
   it.each([
     ["nothing connected", notConnected(), "google"],
-    ["only email (calendar revoked)", { ...withGoogle(), calendar: { connected: false } }, "google"],
+    ["only email (calendar revoked)", { ...withGoogle(), calendar: { connected: false, needs_reconnect: false } }, "google"],
     ["Google only", withGoogle(), "telegram"],
     ["Google + Notion", withGoogle(notionConnected), "telegram"],
     ["Google + Telegram", withGoogle(telegramLinked), "notion"],

@@ -4,6 +4,7 @@ Gmail/Calendar API call."""
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...crud.crud_integration_connections import crud_integration_connections
@@ -11,6 +12,10 @@ from ..crypto import decrypt_token, encrypt_token
 from ..oauth.google import refresh_google_access_token
 
 SAFETY_MARGIN = timedelta(minutes=2)
+# A refresh rejected with one of these means the grant is dead (user revoked access, or the
+# refresh token was invalidated) — not a transient error. 5xx / network blips are left to the
+# caller's own retry and must not raise the reconnect flag.
+_DEAD_GRANT_STATUSES = frozenset({400, 401})
 
 
 async def get_valid_access_token(db: AsyncSession, connection: dict[str, Any]) -> str:
@@ -29,7 +34,17 @@ async def get_valid_access_token(db: AsyncSession, connection: dict[str, Any]) -
         return decrypt_token(connection["access_token"])
 
     refresh_token = decrypt_token(connection["refresh_token"])
-    tokens = await refresh_google_access_token(refresh_token)
+    try:
+        tokens = await refresh_google_access_token(refresh_token)
+    except httpx.HTTPStatusError as exc:
+        # A dead grant (not a transient error) — flag the row so GET /integrations/status can
+        # tell "token died" from "never connected". Re-raise either way: the caller job still
+        # fails this cycle; the flag just makes the failure visible in Settings.
+        if exc.response.status_code in _DEAD_GRANT_STATUSES:
+            await crud_integration_connections.update(
+                db=db, object={"reconnect_required_at": datetime.now(UTC)}, id=connection["id"]
+            )
+        raise
 
     new_access_token: str = tokens["access_token"]
     expires_in = tokens.get("expires_in")
@@ -40,9 +55,14 @@ async def get_valid_access_token(db: AsyncSession, connection: dict[str, Any]) -
     # satisfy FastCRUD's generic signature, see schemas/integration_connection.py); every
     # internal-only update in this codebase goes through a dict for that reason (same
     # convention as api/v1/oauth_google.py's crud_users.update() call).
+    # reconnect_required_at: None clears any prior dead-grant flag on a successful refresh.
     await crud_integration_connections.update(
         db=db,
-        object={"access_token": encrypt_token(new_access_token), "token_expires_at": new_expires_at},
+        object={
+            "access_token": encrypt_token(new_access_token),
+            "token_expires_at": new_expires_at,
+            "reconnect_required_at": None,
+        },
         id=connection["id"],
     )
 

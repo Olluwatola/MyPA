@@ -305,6 +305,63 @@
             "OAuth2PasswordBearer": []
           }
         ]
+      },
+      "delete": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Erase Current User",
+        "description": "Delete the account for good. Every child table FKs users.id ON DELETE CASCADE\n(integration_connection, conversations/messages, memory + its embeddings, telegram_link,\nnotion_*, goals, tasks, \u2026), so the hard delete takes the user's data with it \u2014 this is the\nPRD's memory-deletion path. The current access token is blacklisted so it can't be replayed\nbefore it expires.",
+        "operationId": "erase_current_user_api_v1_users_me_delete",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/password": {
+      "patch": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Patch Current User Password",
+        "operationId": "patch_current_user_password_api_v1_users_me_password_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/api/v1/memory/ingest": {
@@ -351,6 +408,135 @@
             "OAuth2PasswordBearer": []
           }
         ]
+      }
+    },
+    "/api/v1/memory": {
+      "get": {
+        "tags": [
+          "memory"
+        ],
+        "summary": "Read Memory",
+        "description": "The current user's stored memory items, newest first \u2014 the Settings \"Privacy\" list.",
+        "operationId": "read_memory_api_v1_memory_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "items_per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Items Per Page"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedListResponse_MemoryItemRead_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "memory"
+        ],
+        "summary": "Erase All Memory",
+        "description": "Clear my memory \u2014 hard-deletes every memory item the user owns (embeddings cascade at\nthe DB). Does not touch the account.",
+        "operationId": "erase_all_memory_api_v1_memory_delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryDeleteAllRead"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/memory/{memory_id}": {
+      "delete": {
+        "tags": [
+          "memory"
+        ],
+        "summary": "Erase Memory",
+        "description": "Hard-delete one memory item. Same opaque 404 whether it's missing or another user's \u2014\nnever reveals that someone else's item exists. Its embedding cascades at the DB.",
+        "operationId": "erase_memory_api_v1_memory__memory_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "memory_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Memory Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/integrations/google/connect": {
@@ -3436,6 +3622,11 @@
               }
             ],
             "title": "Connected At"
+          },
+          "needs_reconnect": {
+            "type": "boolean",
+            "title": "Needs Reconnect",
+            "default": false
           }
         },
         "type": "object",
@@ -3443,7 +3634,7 @@
           "connected"
         ],
         "title": "GoogleIntegrationStatus",
-        "description": "`account` is the connected mailbox address (`external_account_identifier`)."
+        "description": "`account` is the connected mailbox address (`external_account_identifier`).\n`needs_reconnect` is True only for a live connection whose token the provider rejected\n(`connected: true, needs_reconnect: true`); a disconnected row is both False."
       },
       "HTTPValidationError": {
         "properties": {
@@ -3522,6 +3713,20 @@
         "type": "object",
         "title": "InterruptPayload",
         "description": "Payload for a `type=\"interrupt\"` message (Feature 1.11): whether the agent's question takes\nseveral answers. The option buttons live on `options` (FeedOption, ids assigned by code), the\npaused run on the message's `agent_run_id`. `extra=\"forbid\"` keeps this disjoint from\nBriefingPayload so the `payload` union parses each back to the right type."
+      },
+      "MemoryDeleteAllRead": {
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "title": "Deleted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted"
+        ],
+        "title": "MemoryDeleteAllRead",
+        "description": "`deleted` is how many of the user's memory items the clear removed."
       },
       "MemoryExtractionRecordRead": {
         "properties": {
@@ -3689,6 +3894,57 @@
           "content"
         ],
         "title": "MemoryIngestRequest"
+      },
+      "MemoryItemRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "source_type": {
+            "type": "string",
+            "enum": [
+              "conversation",
+              "email",
+              "calendar",
+              "notion"
+            ],
+            "title": "Source Type"
+          },
+          "source_channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "in_app",
+                  "telegram"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Channel"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_type",
+          "summary",
+          "created_at"
+        ],
+        "title": "MemoryItemRead",
+        "description": "The trimmed shape `GET /memory` returns \u2014 enough to list and pick an item to delete.\nDeliberately omits the raw embedding and the Phase-2 JSONB blobs (entities/relationships/\ngoals/preferences/tasks): large and useless to the Settings list."
       },
       "MessageRead": {
         "properties": {
@@ -3971,6 +4227,11 @@
               }
             ],
             "title": "Connected At"
+          },
+          "needs_reconnect": {
+            "type": "boolean",
+            "title": "Needs Reconnect",
+            "default": false
           }
         },
         "type": "object",
@@ -4144,6 +4405,54 @@
         ],
         "title": "PaginatedListResponse[GoalRead]"
       },
+      "PaginatedListResponse_MemoryItemRead_": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryItemRead"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "items_per_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Items Per Page"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "total_count",
+          "has_more"
+        ],
+        "title": "PaginatedListResponse[MemoryItemRead]"
+      },
       "PaginatedListResponse_TaskRead_": {
         "properties": {
           "data": {
@@ -4191,6 +4500,29 @@
           "has_more"
         ],
         "title": "PaginatedListResponse[TaskRead]"
+      },
+      "PasswordChangeRequest": {
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "title": "Current Password"
+          },
+          "new_password": {
+            "type": "string",
+            "minLength": 8,
+            "title": "New Password",
+            "examples": [
+              "Str1ngst!"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "title": "PasswordChangeRequest"
       },
       "ReadyCheck": {
         "properties": {

@@ -22,10 +22,10 @@ function record(key: string, value: unknown) {
 
 function notConnected(): IntegrationStatus {
   return {
-    email: { connected: false },
-    calendar: { connected: false },
+    email: { connected: false, needs_reconnect: false },
+    calendar: { connected: false, needs_reconnect: false },
     telegram: { connected: false },
-    notion: { connected: false, shared_page_count: 0 },
+    notion: { connected: false, shared_page_count: 0, needs_reconnect: false },
   };
 }
 
@@ -70,7 +70,7 @@ describe("IntegrationsSection", () => {
   });
 
   it("disconnects email behind a confirm dialog", async () => {
-    const google = { connected: true, account: "ada@example.com", connected_at: null };
+    const google = { connected: true, account: "ada@example.com", connected_at: null, needs_reconnect: false };
     serve({ ...notConnected(), email: google, calendar: google });
     renderWithProviders(<IntegrationsSection />);
 
@@ -82,7 +82,7 @@ describe("IntegrationsSection", () => {
   });
 
   it("shows the Notion shared-pages line and the manage-in-Notion reminder", async () => {
-    serve({ ...notConnected(), notion: { connected: true, workspace_name: "Ada's", shared_page_count: 7 } });
+    serve({ ...notConnected(), notion: { connected: true, workspace_name: "Ada's", shared_page_count: 7, needs_reconnect: false } });
     renderWithProviders(<IntegrationsSection />);
 
     expect(

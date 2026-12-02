@@ -47,6 +47,14 @@ class IntegrationConnection(Base, UUIDMixin, TimestampMixin):
     scopes: Mapped[str | None] = mapped_column(String(500), nullable=True, default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
 
+    # Set when a token refresh is rejected by the provider (invalid_grant / 400 / 401) on a
+    # still-live (non-revoked) row — a dead token the user must reconnect to recover. Cleared
+    # (back to None) on any successful refresh or on reconnect. Surfaced as `needs_reconnect`
+    # by GET /integrations/status.
+    reconnect_required_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+
     # Watch/subscription renewal state (both mechanisms expire — see jobs.py's
     # renew_watches_before_expiry).
     watch_channel_id: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)  # Calendar only

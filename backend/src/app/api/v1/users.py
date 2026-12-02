@@ -1,16 +1,35 @@
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...api.dependencies import get_current_user
 from ...core.db.database import async_get_db
-from ...core.exceptions.http_exceptions import DuplicateValueException, NotFoundException
-from ...core.security import get_password_hash
+from ...core.exceptions.http_exceptions import (
+    BadRequestException,
+    DuplicateValueException,
+    NotFoundException,
+    UnauthorizedException,
+)
+from ...core.security import (
+    blacklist_token,
+    decode_token_ignoring_expiry,
+    get_password_hash,
+    oauth2_scheme,
+    verify_password,
+)
 from ...crud.crud_users import crud_users
 from ...schemas.user import UserCreate, UserCreateInternal, UserRead
 
 router = APIRouter(tags=["users"])
+
+
+class PasswordChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str
+    new_password: Annotated[str, Field(min_length=8, examples=["Str1ngst!"])]
 
 
 @router.post("/register", response_model=UserRead, status_code=201)
@@ -34,3 +53,43 @@ async def write_user(user: UserCreate, db: Annotated[AsyncSession, Depends(async
 @router.get("/users/me", response_model=UserRead, status_code=200)
 async def read_current_user(current_user: Annotated[dict, Depends(get_current_user)]) -> dict:
     return current_user
+
+
+@router.patch("/users/me/password", status_code=status.HTTP_204_NO_CONTENT)
+async def patch_current_user_password(
+    body: PasswordChangeRequest,
+    current_user: Annotated[dict, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(async_get_db)],
+) -> None:
+    # OAuth-only users never set a password — there's nothing to verify against.
+    if not current_user["hashed_password"]:
+        raise BadRequestException("Password is set via Google for this account.")
+
+    if not await verify_password(body.current_password, current_user["hashed_password"]):
+        raise UnauthorizedException("Current password is incorrect.")
+
+    await crud_users.update(
+        db=db, object={"hashed_password": get_password_hash(body.new_password)}, id=current_user["id"]
+    )
+    # shortcut: the current access/refresh tokens are left valid — a password change doesn't
+    # invalidate the live session in this single-user app. Blacklist them here if that changes.
+
+
+@router.delete("/users/me", status_code=status.HTTP_204_NO_CONTENT)
+async def erase_current_user(
+    current_user: Annotated[dict, Depends(get_current_user)],
+    access_token: Annotated[str, Depends(oauth2_scheme)],
+    db: Annotated[AsyncSession, Depends(async_get_db)],
+    response: Response,
+) -> None:
+    """Delete the account for good. Every child table FKs users.id ON DELETE CASCADE
+    (integration_connection, conversations/messages, memory + its embeddings, telegram_link,
+    notion_*, goals, tasks, …), so the hard delete takes the user's data with it — this is the
+    PRD's memory-deletion path. The current access token is blacklisted so it can't be replayed
+    before it expires."""
+    access_payload = decode_token_ignoring_expiry(access_token)
+    if access_payload:
+        await blacklist_token(access_payload, db)
+
+    await crud_users.db_delete(db=db, id=current_user["id"])
+    response.delete_cookie(key="refresh_token", path="/api/v1")

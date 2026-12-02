@@ -151,10 +151,35 @@ export interface paths {
         get: operations["read_current_user_api_v1_users_me_get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Erase Current User
+         * @description Delete the account for good. Every child table FKs users.id ON DELETE CASCADE
+         *     (integration_connection, conversations/messages, memory + its embeddings, telegram_link,
+         *     notion_*, goals, tasks, …), so the hard delete takes the user's data with it — this is the
+         *     PRD's memory-deletion path. The current access token is blacklisted so it can't be replayed
+         *     before it expires.
+         */
+        delete: operations["erase_current_user_api_v1_users_me_delete"];
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/me/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Current User Password */
+        patch: operations["patch_current_user_password_api_v1_users_me_password_patch"];
         trace?: never;
     };
     "/api/v1/memory/ingest": {
@@ -169,6 +194,52 @@ export interface paths {
         /** Write Memory Ingest */
         post: operations["write_memory_ingest_api_v1_memory_ingest_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Memory
+         * @description The current user's stored memory items, newest first — the Settings "Privacy" list.
+         */
+        get: operations["read_memory_api_v1_memory_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Erase All Memory
+         * @description Clear my memory — hard-deletes every memory item the user owns (embeddings cascade at
+         *     the DB). Does not touch the account.
+         */
+        delete: operations["erase_all_memory_api_v1_memory_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/memory/{memory_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Erase Memory
+         * @description Hard-delete one memory item. Same opaque 404 whether it's missing or another user's —
+         *     never reveals that someone else's item exists. Its embedding cascades at the DB.
+         */
+        delete: operations["erase_memory_api_v1_memory__memory_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1109,6 +1180,8 @@ export interface components {
         /**
          * GoogleIntegrationStatus
          * @description `account` is the connected mailbox address (`external_account_identifier`).
+         *     `needs_reconnect` is True only for a live connection whose token the provider rejected
+         *     (`connected: true, needs_reconnect: true`); a disconnected row is both False.
          */
         GoogleIntegrationStatus: {
             /** Connected */
@@ -1117,6 +1190,11 @@ export interface components {
             account?: string | null;
             /** Connected At */
             connected_at?: string | null;
+            /**
+             * Needs Reconnect
+             * @default false
+             */
+            needs_reconnect: boolean;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -1154,6 +1232,14 @@ export interface components {
              * @default false
              */
             multiselect: boolean;
+        };
+        /**
+         * MemoryDeleteAllRead
+         * @description `deleted` is how many of the user's memory items the clear removed.
+         */
+        MemoryDeleteAllRead: {
+            /** Deleted */
+            deleted: number;
         };
         /** MemoryExtractionRecordRead */
         MemoryExtractionRecordRead: {
@@ -1217,6 +1303,33 @@ export interface components {
              * @example Remind me to send the invoice to Acme by Friday.
              */
             content: string;
+        };
+        /**
+         * MemoryItemRead
+         * @description The trimmed shape `GET /memory` returns — enough to list and pick an item to delete.
+         *     Deliberately omits the raw embedding and the Phase-2 JSONB blobs (entities/relationships/
+         *     goals/preferences/tasks): large and useless to the Settings list.
+         */
+        MemoryItemRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id?: string;
+            /**
+             * Source Type
+             * @enum {string}
+             */
+            source_type: "conversation" | "email" | "calendar" | "notion";
+            /** Source Channel */
+            source_channel?: ("in_app" | "telegram") | null;
+            /** Summary */
+            summary: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** MessageRead */
         MessageRead: {
@@ -1315,6 +1428,11 @@ export interface components {
             shared_page_count: number;
             /** Connected At */
             connected_at?: string | null;
+            /**
+             * Needs Reconnect
+             * @default false
+             */
+            needs_reconnect: boolean;
         };
         /** OnboardingGoalsSubmitRequest */
         OnboardingGoalsSubmitRequest: {
@@ -1366,6 +1484,19 @@ export interface components {
             /** Items Per Page */
             items_per_page?: number | null;
         };
+        /** PaginatedListResponse[MemoryItemRead] */
+        PaginatedListResponse_MemoryItemRead_: {
+            /** Data */
+            data: components["schemas"]["MemoryItemRead"][];
+            /** Total Count */
+            total_count: number;
+            /** Has More */
+            has_more: boolean;
+            /** Page */
+            page?: number | null;
+            /** Items Per Page */
+            items_per_page?: number | null;
+        };
         /** PaginatedListResponse[TaskRead] */
         PaginatedListResponse_TaskRead_: {
             /** Data */
@@ -1378,6 +1509,16 @@ export interface components {
             page?: number | null;
             /** Items Per Page */
             items_per_page?: number | null;
+        };
+        /** PasswordChangeRequest */
+        PasswordChangeRequest: {
+            /** Current Password */
+            current_password: string;
+            /**
+             * New Password
+             * @example Str1ngst!
+             */
+            new_password: string;
         };
         /** ReadyCheck */
         ReadyCheck: {
@@ -2029,6 +2170,55 @@ export interface operations {
             };
         };
     };
+    erase_current_user_api_v1_users_me_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_current_user_password_api_v1_users_me_password_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     write_memory_ingest_api_v1_memory_ingest_post: {
         parameters: {
             query?: never;
@@ -2050,6 +2240,87 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MemoryExtractionRecordRead"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_memory_api_v1_memory_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                items_per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaginatedListResponse_MemoryItemRead_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    erase_all_memory_api_v1_memory_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryDeleteAllRead"];
+                };
+            };
+        };
+    };
+    erase_memory_api_v1_memory__memory_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memory_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

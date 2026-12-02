@@ -22,15 +22,15 @@ export const onboardingDb = {
 
 export function notConnected(): IntegrationStatus {
   return {
-    email: { connected: false },
-    calendar: { connected: false },
+    email: { connected: false, needs_reconnect: false },
+    calendar: { connected: false, needs_reconnect: false },
     telegram: { connected: false },
-    notion: { connected: false, shared_page_count: 0 },
+    notion: { connected: false, shared_page_count: 0, needs_reconnect: false },
   };
 }
 
 export function googleConnected(): IntegrationStatus {
-  const google = { connected: true, account: "ada@example.com", connected_at: "2026-10-04T09:00:00Z" };
+  const google = { connected: true, account: "ada@example.com", connected_at: "2026-10-04T09:00:00Z", needs_reconnect: false };
   return { ...notConnected(), email: google, calendar: google };
 }
 
@@ -76,7 +76,10 @@ export function serveOnboarding({
     }),
     http.delete(`${API}/integrations/notion`, () => {
       record("DELETE /integrations/notion", null);
-      onboardingDb.integrations = { ...onboardingDb.integrations, notion: { connected: false, shared_page_count: 0 } };
+      onboardingDb.integrations = {
+        ...onboardingDb.integrations,
+        notion: { connected: false, shared_page_count: 0, needs_reconnect: false },
+      };
       return HttpResponse.json({ status: "disconnected" });
     }),
     http.get(`${API}/telegram/link`, () => {

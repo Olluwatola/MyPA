@@ -197,7 +197,7 @@ describe("Onboarding wizard — Telegram step", () => {
 describe("Onboarding wizard — Notion step", () => {
   it("says how many pages MyPA can read and can disconnect", async () => {
     serveOnboarding({
-      integrations: { ...googleConnected(), notion: { connected: true, workspace_name: "Ada's", shared_page_count: 7 } },
+      integrations: { ...googleConnected(), notion: { connected: true, workspace_name: "Ada's", shared_page_count: 7, needs_reconnect: false } },
     });
     openWizard("step=notion");
 

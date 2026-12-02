@@ -1,13 +1,21 @@
+import uuid as uuid_pkg
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
+from fastcrud import PaginatedListResponse, compute_offset, paginated_response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...api.dependencies import get_current_user
 from ...core.db.database import async_get_db
+from ...core.exceptions.http_exceptions import NotFoundException
 from ...core.llm.extraction import run_memory_extraction_pipeline
-from ...schemas.memory_extraction_record import MemoryExtractionRecordRead
+from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
+from ...schemas.memory_extraction_record import (
+    MemoryDeleteAllRead,
+    MemoryExtractionRecordRead,
+    MemoryItemRead,
+)
 
 router = APIRouter(prefix="/memory", tags=["memory"])
 
@@ -33,3 +41,54 @@ async def write_memory_ingest(
         source_channel=payload.source_channel,
         content=payload.content,
     )
+
+
+@router.get("", response_model=PaginatedListResponse[MemoryItemRead], status_code=200)
+async def read_memory(
+    current_user: Annotated[dict, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(async_get_db)],
+    page: Annotated[int, Query(ge=1)] = 1,
+    items_per_page: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> dict[str, Any]:
+    """The current user's stored memory items, newest first — the Settings "Privacy" list."""
+    crud_data = await crud_memory_extraction_records.get_multi(
+        db=db,
+        offset=compute_offset(page, items_per_page),
+        limit=items_per_page,
+        # arg-type ignore: FastCRUD types this slot against the CRUD's own Read schema;
+        # MemoryItemRead just trims the SELECT to the list columns (same limitation other
+        # call sites in this repo work around).
+        schema_to_select=MemoryItemRead,  # type: ignore[arg-type]
+        sort_columns=["created_at", "id"],
+        sort_orders=["desc", "desc"],
+        user_id=current_user["id"],
+    )
+    return paginated_response(crud_data=crud_data, page=page, items_per_page=items_per_page)
+
+
+@router.delete("", response_model=MemoryDeleteAllRead, status_code=200)
+async def erase_all_memory(
+    current_user: Annotated[dict, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(async_get_db)],
+) -> dict[str, int]:
+    """Clear my memory — hard-deletes every memory item the user owns (embeddings cascade at
+    the DB). Does not touch the account."""
+    count = await crud_memory_extraction_records.count(db=db, user_id=current_user["id"])
+    if count:
+        await crud_memory_extraction_records.db_delete(db=db, allow_multiple=True, user_id=current_user["id"])
+    return {"deleted": count}
+
+
+@router.delete("/{memory_id}", status_code=204)
+async def erase_memory(
+    memory_id: uuid_pkg.UUID,
+    current_user: Annotated[dict, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(async_get_db)],
+) -> None:
+    """Hard-delete one memory item. Same opaque 404 whether it's missing or another user's —
+    never reveals that someone else's item exists. Its embedding cascades at the DB."""
+    item = await crud_memory_extraction_records.get(db=db, id=memory_id, user_id=current_user["id"])
+    if not item:
+        raise NotFoundException("Memory item not found.")
+
+    await crud_memory_extraction_records.db_delete(db=db, id=memory_id)

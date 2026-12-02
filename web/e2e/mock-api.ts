@@ -7,14 +7,14 @@ type OnboardingStatus = components["schemas"]["OnboardingStatusRead"];
 
 export const GOOGLE_CONSENT_URL = "https://accounts.google.com/o/oauth2/v2/auth?state=e2e";
 
-const google = { connected: true, account: "ada@example.com", connected_at: "2026-10-04T09:00:00Z" };
+const google = { connected: true, account: "ada@example.com", connected_at: "2026-10-04T09:00:00Z", needs_reconnect: false };
 
 export const integrations = {
   none: (): IntegrationStatus => ({
-    email: { connected: false },
-    calendar: { connected: false },
+    email: { connected: false, needs_reconnect: false },
+    calendar: { connected: false, needs_reconnect: false },
     telegram: { connected: false },
-    notion: { connected: false, shared_page_count: 0 },
+    notion: { connected: false, shared_page_count: 0, needs_reconnect: false },
   }),
   google: (): IntegrationStatus => ({ ...integrations.none(), email: google, calendar: google }),
 };

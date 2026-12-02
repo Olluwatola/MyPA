@@ -1,5 +1,5 @@
 import uuid as uuid_pkg
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_serializer
@@ -110,3 +110,21 @@ class MemoryExtractionRecordCreate(MemoryExtractionRecordBase):
 
 class MemoryExtractionRecordRead(TimestampSchema, MemoryExtractionRecordBase, UUIDSchema):
     pass
+
+
+# -------------- Settings "Privacy" view (Feature Fc) --------------
+class MemoryItemRead(UUIDSchema):
+    """The trimmed shape `GET /memory` returns — enough to list and pick an item to delete.
+    Deliberately omits the raw embedding and the Phase-2 JSONB blobs (entities/relationships/
+    goals/preferences/tasks): large and useless to the Settings list."""
+
+    source_type: Literal["conversation", "email", "calendar", "notion"]
+    source_channel: Literal["in_app", "telegram"] | None = None
+    summary: str
+    created_at: datetime
+
+
+class MemoryDeleteAllRead(BaseModel):
+    """`deleted` is how many of the user's memory items the clear removed."""
+
+    deleted: int
