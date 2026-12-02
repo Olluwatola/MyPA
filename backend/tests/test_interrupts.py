@@ -190,23 +190,22 @@ class TestInAppInterruptAnswer:
 
     @pytest.mark.asyncio
     async def test_single_answer_resolves_and_enqueues_the_resume(self, mock_db):
+        """Feature Fb: an in-app answer resumes over SSE (chat_id=None), no Telegram link needed."""
         message = self._msg()
         user = {"id": message["user_id"]}
         with (
             patch(f"{FEED}.crud_messages") as msgs,
             patch(f"{FEED}.resolve_message", new=AsyncMock(return_value=True)) as resolve,
-            patch(f"{FEED}.crud_telegram_link") as link,
             patch(f"{FEED}.queue") as q,
         ):
             msgs.get = AsyncMock(side_effect=[message, message | {"resolved_option_id": "1"}])
-            link.get = AsyncMock(return_value={"telegram_chat_id": 42})
             q.pool = AsyncMock()
             result = await write_feed_response(message["id"], FeedResponseCreate(option_id="1"), user, mock_db)
 
         assert result["accepted"] is True
         assert resolve.call_args.kwargs["channel"] == "in_app" and resolve.call_args.kwargs["option_id"] == "1"
         q.pool.enqueue_job.assert_awaited_once_with(
-            "resume_agent_ask", str(user["id"]), 42, str(message["agent_run_id"]), ["1"], None
+            "resume_agent_ask", str(user["id"]), None, str(message["agent_run_id"]), ["1"], None
         )
 
     @pytest.mark.asyncio

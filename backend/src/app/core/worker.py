@@ -19,6 +19,7 @@ from .briefing.jobs import (
     run_morning_briefing,
     send_briefing_follow_up,
 )
+from .chat.jobs import run_chat_reply
 from .config import settings
 from .goals.jobs import GOAL_HORIZON_GUESS_MAX_TRIES, guess_goal_horizon
 from .integrations.jobs import (
@@ -83,6 +84,9 @@ class WorkerSettings:
         # Same single-attempt contract as resume_agent_run — a failed ask resume propagates uncaught.
         func(resume_agent_ask, max_tries=1),
         func(process_telegram_command, max_tries=3),
+        # Single-attempt, like process_telegram_message after its lock: a failed in-app reply
+        # propagates uncaught rather than risk a duplicate assistant row / duplicate SSE push.
+        func(run_chat_reply, max_tries=1),
         # Chunked, potentially many parallel LLM calls per page — a generous timeout
         # relative to the other Notion jobs (see core/notion/initial_extraction.py).
         func(run_notion_initial_extraction, max_tries=3, timeout=1800),

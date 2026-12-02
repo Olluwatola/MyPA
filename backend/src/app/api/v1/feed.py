@@ -2,9 +2,10 @@
 answering a message. The briefing is the only answerable type in 1.10; Feature 1.11's
 interrupts reuse the same response route.
 
-No POST-a-message route and no SSE stream yet (rest of B-04). Until the stream exists, an
-answer's follow-up shows up in `GET /feed` a few seconds after the pick (it's made by a
-background job), so the chat screen refetches.
+`GET /feed` takes an optional `conversation_id` to scope the page to one thread (the per-conversation
+history F1.2 reads). Posting a new message and the live SSE stream live in `conversations.py` /
+`stream.py` (Feature Fb); an answer's background follow-up now arrives over that stream, and a client
+that missed it still picks it up on the stream's `Last-Event-ID` replay or a `GET /feed` refetch.
 """
 
 import uuid as uuid_pkg
@@ -17,15 +18,11 @@ from ...core.briefing.picks import record_briefing_pick
 from ...core.db.database import async_get_db
 from ...core.exceptions.http_exceptions import BadRequestException, ForbiddenException, NotFoundException
 from ...core.feed.resolution import resolve_message
-from ...core.logger import logging
 from ...core.utils import queue
 from ...core.utils.etag import with_etag
 from ...crud.crud_messages import crud_messages
-from ...crud.crud_telegram_link import crud_telegram_link
 from ...schemas.message import FeedPageRead, FeedResponseCreate, FeedResponseRead, MessageRead
 from ..dependencies import get_current_user
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/feed", tags=["feed"])
 
@@ -52,12 +49,18 @@ async def read_feed(
     db: Annotated[AsyncSession, Depends(async_get_db)],
     before: Annotated[int | None, Query(ge=1)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    conversation_id: uuid_pkg.UUID | None = None,
 ) -> dict | Response:
     """Newest first, `limit` per page; pass the response's `next_before` as `before` for the next
     (older) page. `next_before` is set whenever a page came back full, so the last page can be
-    empty (FastCRUD's cursor rule). The order key is `seq`, which the SSE stream will also use
-    as its event id. Answers `304` when the browser's copy is current (core/utils/etag.py)."""
-    page = await crud_messages.get_multi_by_cursor(
+    empty (FastCRUD's cursor rule). The order key is `seq`, which the SSE stream also uses as its
+    event id. `conversation_id` scopes the page to one thread (the per-conversation history F1.2
+    reads); omitted, it's the flat cross-conversation feed. The `user_id` filter already tenant-scopes
+    the rows, so an id that isn't the caller's simply returns an empty page. Answers `304` when the
+    browser's copy is current (core/utils/etag.py)."""
+    # conversation_id is added only when set — passing it as None would filter on IS NULL.
+    extra: dict[str, Any] = {"conversation_id": conversation_id} if conversation_id is not None else {}
+    page = await crud_messages.get_multi_by_cursor(  # type: ignore[call-overload]
         db=db,
         cursor=before,
         limit=limit,
@@ -65,6 +68,7 @@ async def read_feed(
         sort_column="seq",
         sort_order="desc",
         user_id=current_user["id"],
+        **extra,
     )
     payload = {"data": page["data"], "next_before": page["next_cursor"]}
     return with_etag(request, response, payload, current_user["id"])
@@ -106,8 +110,9 @@ async def _answer_interrupt(
     db: AsyncSession, current_user: dict, message: dict[str, Any], body: FeedResponseCreate
 ) -> dict[str, Any]:
     """Answer a 1.11 interrupt: validate the picks against the message's own options, record the
-    answer, and enqueue the agent-run resume. The resume currently delivers over Telegram (the live
-    chat channel); the in-app live push rides F1.3 (the frontend meanwhile polls GET /feed)."""
+    answer, and enqueue the agent-run resume. The answer is in-app, so the resume delivers over SSE
+    (Feature Fb) — `resume_agent_ask` with `chat_id=None` — and the resumed reply is published to the
+    user's live stream; no Telegram link is required."""
     multiselect = bool((message["payload"] or {}).get("multiselect"))
     if multiselect and body.option_id is not None:
         raise BadRequestException("This question takes several answers — use option_ids.")
@@ -129,18 +134,16 @@ async def _answer_interrupt(
         channel="in_app",
     )
     if accepted and message["agent_run_id"] is not None and queue.pool is not None:
-        link = await crud_telegram_link.get(db=db, user_id=current_user["id"])
-        if link is not None:
-            await queue.pool.enqueue_job(
-                "resume_agent_ask",
-                str(current_user["id"]),
-                link["telegram_chat_id"],
-                str(message["agent_run_id"]),
-                submitted or None,
-                body.text,
-            )
-        else:
-            logger.warning(f"Interrupt {message['id']} answered in-app but user has no Telegram chat to resume on.")
+        # The answer came in-app, so the resume delivers over SSE (chat_id=None) — no Telegram link
+        # required (Feature Fb). The resumed reply is published to the user's live stream.
+        await queue.pool.enqueue_job(
+            "resume_agent_ask",
+            str(current_user["id"]),
+            None,
+            str(message["agent_run_id"]),
+            submitted or None,
+            body.text,
+        )
 
     current = await crud_messages.get(db=db, id=message["id"], schema_to_select=MessageRead)
     return {"accepted": accepted, "message": current}

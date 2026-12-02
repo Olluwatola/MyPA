@@ -40,7 +40,9 @@ from ..llm.context import load_preferences
 from ..logger import logging
 from ..notifications.preferences import telegram_type_enabled
 from ..notion.jobs import reconcile_notion_for_user
+from ..realtime.stream import publish_message
 from ..telegram.client import build_inline_keyboard
+from ..utils import cache
 from .audit import record_briefing_audit
 from .compose import compose_briefing
 from .context import option_label
@@ -137,6 +139,10 @@ async def run_morning_briefing(ctx: dict[str, Any], user_id: str, local_date: st
         await record_briefing_audit(
             db, user_uuid, row["conversation_id"], steps=2 if draft else 0, verified=draft is not None
         )
+        # SSE is the second delivery adapter alongside Telegram (PRD §6.4) — additive, and best-effort
+        # (the row is committed; a miss rides the stream's Last-Event-ID replay).
+        if cache.client is not None:
+            await publish_message(cache.client, user_uuid, row)
         await _deliver_to_telegram(db, ctx["redis"], user, row)
 
 

@@ -62,6 +62,19 @@ class TestReadFeed:
         assert payload == {"data": [], "next_before": None}
 
     @pytest.mark.asyncio
+    async def test_conversation_id_filters_the_page(self, mock_db, current_user_dict):
+        """Feature Fb: a conversation_id scopes the cursor page to that thread; omitted, it isn't passed."""
+        conv_id = uuid7()
+        with patch(f"{MODULE}.crud_messages") as mock_crud:
+            mock_crud.get_multi_by_cursor = AsyncMock(return_value={"data": [], "next_cursor": None})
+            await read_feed(_request(), Response(), current_user_dict, mock_db, conversation_id=conv_id)
+            scoped = mock_crud.get_multi_by_cursor.call_args.kwargs
+            await read_feed(_request(), Response(), current_user_dict, mock_db)
+            flat = mock_crud.get_multi_by_cursor.call_args.kwargs
+        assert scoped["conversation_id"] == conv_id
+        assert "conversation_id" not in flat
+
+    @pytest.mark.asyncio
     async def test_pages_stay_stable_when_a_new_message_arrives(self, mock_db, current_user_dict):
         """(h) page 2 is exactly the rows below page 1's last seq — a new row in between
         doesn't repeat or skip anything."""

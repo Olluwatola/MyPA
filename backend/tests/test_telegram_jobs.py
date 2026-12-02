@@ -497,3 +497,43 @@ class TestAgentConfirm:
         resume.assert_not_awaited()
         msgs.create.assert_not_awaited()
         redis.enqueue_job.assert_not_awaited()
+
+
+class TestPersistAndSendOutcomeRouting:
+    """Feature Fb: `_persist_and_send_outcome` delivers by the answer's channel — chat_id=None (an
+    in-app answer) publishes to SSE and does NOT send Telegram; a real chat_id sends Telegram, and
+    publishes too (SSE is additive, the client dedupes by seq)."""
+
+    async def _run(self, mock_db, chat_id):
+        outcome = AgentResult(text="All set.", steps=1)
+        stored = {"seq": 3, "id": uuid7(), "content": "All set."}
+        cache = AsyncMock()  # cache.client truthy → publish path taken
+        with (
+            patch(f"{MODULE}.crud_agent_runs") as runs,
+            patch(f"{MODULE}.crud_messages") as msgs,
+            patch(f"{MODULE}.record_agent_decision", new=AsyncMock()),
+            patch(f"{MODULE}.cache", new=cache),
+            patch(f"{MODULE}.publish_message", new=AsyncMock()) as publish,
+        ):
+            runs.update = AsyncMock()
+            msgs.create = AsyncMock(return_value=stored)
+            redis = AsyncMock()
+            await jobs._persist_and_send_outcome(
+                {"redis": redis}, mock_db, uuid7(), chat_id, uuid7(), uuid7(), outcome
+            )
+        return msgs, publish, redis, stored
+
+    @pytest.mark.asyncio
+    async def test_in_app_answer_publishes_and_does_not_send_telegram(self, mock_db):
+        msgs, publish, redis, stored = await self._run(mock_db, chat_id=None)
+        assert msgs.create.call_args.kwargs["object"].channel == "in_app"
+        publish.assert_awaited_once()
+        assert publish.call_args.args[2] is stored
+        redis.enqueue_job.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_telegram_answer_sends_and_also_publishes(self, mock_db):
+        msgs, publish, redis, _ = await self._run(mock_db, chat_id=42)
+        assert msgs.create.call_args.kwargs["object"].channel == "telegram"
+        publish.assert_awaited_once()
+        redis.enqueue_job.assert_awaited_once_with("send_telegram_message", 42, "All set.", None)

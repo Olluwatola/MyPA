@@ -25,7 +25,7 @@ from ...crud.crud_users import crud_users
 from ...schemas.agent_run import AgentRunCreateInternal, AgentRunRead, AgentRunStatus
 from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
 from ...schemas.conversation import ConversationRead
-from ...schemas.message import FeedOption, InterruptPayload, MessageCreateInternal, MessageRead
+from ...schemas.message import FeedOption, InterruptPayload, MessageChannel, MessageCreateInternal, MessageRead
 from ...schemas.tool_grant import ToolGrantRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
 from ..config import settings
@@ -220,11 +220,13 @@ async def post_interrupt(
     conversation_id: uuid_pkg.UUID,
     run_id: uuid_pkg.UUID,
     outcome: AgentSuspended,
+    channel: MessageChannel = "telegram",
 ) -> dict[str, Any]:
     """Store the typed `interrupt` message for an ask suspension (the in-app surface + the Telegram
     record) and return its Telegram ask keyboard. Code assigns option ids "1".."n" (FeedOption
-    convention — never the AI). shortcut: channel is 'telegram' (the only live chat entry); set it
-    from the real channel when in-app chat lands (F1.2)."""
+    convention — never the AI). `channel` records the surface the question was delivered on — the
+    resume path sets it from the answer's channel; the initial suspension of an in-app chat turn still
+    records 'telegram' (shortcut: thread the channel through generate_chat_reply when it matters)."""
     options = [FeedOption(id=str(i), label=label) for i, label in enumerate(outcome.options, start=1)]
     await crud_messages.create(
         db=db,
@@ -233,7 +235,7 @@ async def post_interrupt(
             conversation_id=conversation_id,
             role="assistant",
             type="interrupt",
-            channel="telegram",
+            channel=channel,
             content=outcome.question,
             options=options,
             payload=InterruptPayload(multiselect=outcome.multiselect),

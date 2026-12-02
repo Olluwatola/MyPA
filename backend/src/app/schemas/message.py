@@ -208,3 +208,13 @@ class FeedResponseRead(BaseModel):
 
     accepted: bool
     message: MessageRead
+
+
+class ChatMessageCreate(BaseModel):
+    """Post a user turn into a conversation (Feature Fb, `POST /conversations/{id}/messages`). The
+    assistant reply is produced by the `run_chat_reply` job and arrives over SSE, not in the POST
+    response."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: Annotated[str, Field(min_length=1, max_length=4000)]

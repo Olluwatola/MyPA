@@ -15,7 +15,7 @@ from ...crud.crud_telegram_link import crud_telegram_link
 from ...crud.crud_tool_grants import crud_tool_grants
 from ...crud.crud_users import crud_users
 from ...schemas.agent_run import AgentRunRead
-from ...schemas.message import MessageCreateInternal, MessageRead
+from ...schemas.message import MessageChannel, MessageCreateInternal, MessageRead
 from ...schemas.tool_grant import ToolGrantCreateInternal
 from ..briefing.context import option_label
 from ..briefing.picks import CALLBACK_PREFIX, apply_typed_pick, parse_briefing_callback, record_briefing_pick
@@ -39,6 +39,7 @@ from ..llm.conversation import ConversationReply
 from ..llm.service import BudgetExceededError
 from ..logger import logging
 from ..memory.extraction_jobs import extraction_job_id
+from ..realtime.stream import publish_message
 from ..scouring.picks import CALLBACK_PREFIX as SCOURING_CALLBACK_PREFIX
 from ..scouring.picks import parse_scouring_callback, record_scouring_pick
 from ..utils import cache
@@ -397,7 +398,9 @@ async def _grant_tool(db: Any, user_id: uuid_pkg.UUID, tool_name: str) -> None:
         await crud_tool_grants.create(db=db, object=ToolGrantCreateInternal(user_id=user_id, tool_name=tool_name))
 
 
-async def resume_agent_run(ctx: dict[str, Any], user_id: str, chat_id: int, run_id: str, decision: str) -> None:
+async def resume_agent_run(
+    ctx: dict[str, Any], user_id: str, chat_id: int | None, run_id: str, decision: str
+) -> None:
     """Resume a suspended agent run after a confirm tap (plan §3.1). Loads the paused run,
     executes or skips the pending write, and continues the loop — which either answers (store +
     send), or suspends again on the next write (re-persist + a fresh confirm keyboard). Claiming
@@ -429,23 +432,28 @@ async def _persist_and_send_outcome(
     ctx: dict[str, Any],
     db: Any,
     user_uuid: uuid_pkg.UUID,
-    chat_id: int,
+    chat_id: int | None,
     run_uuid: uuid_pkg.UUID,
     conversation_id: uuid_pkg.UUID,
     outcome: AgentResult | AgentSuspended,
 ) -> None:
-    """Shared tail for both resume paths (confirm and ask): persist the run's new state and send the
-    reply. A re-suspension re-persists and re-prompts (a confirm keyboard, or a fresh interrupt
-    message + ask keyboard — for an ask, the typed message IS the record, so no plain-text copy); a
-    completed run is logged and its text stored + sent."""
+    """Shared tail for both resume paths (confirm and ask): persist the run's new state and deliver the
+    reply by the answer's channel. `chat_id is None` means the answer came in-app → deliver over SSE
+    only; a real `chat_id` means Telegram → send there (SSE is additive but there's no in-app window to
+    nudge for a Telegram-answered run, so it's published either way and the client dedupes). A
+    re-suspension re-persists and re-prompts (a confirm keyboard, or a fresh interrupt message + ask
+    keyboard — for an ask, the typed message IS the record, so no plain-text copy); a completed run is
+    logged and its text stored + sent."""
+    deliver_channel: MessageChannel = "telegram" if chat_id is not None else "in_app"
+    published: dict[str, Any] | None = None
     if isinstance(outcome, AgentSuspended):
         if outcome.kind == "ask":
             await crud_agent_runs.update(
                 db=db, object={"status": "awaiting_answer", "state": outcome.state}, id=run_uuid
             )
-            text, markup, store_text = outcome.question, await post_interrupt(
-                db, user_uuid, conversation_id, run_uuid, outcome
-            ), False
+            markup = await post_interrupt(db, user_uuid, conversation_id, run_uuid, outcome, channel=deliver_channel)
+            text, store_text = outcome.question, False
+            published = await _newest_interrupt_message(db, run_uuid)
         else:
             await crud_agent_runs.update(
                 db=db, object={"status": "awaiting_confirmation", "state": outcome.state}, id=run_uuid
@@ -457,19 +465,41 @@ async def _persist_and_send_outcome(
         text, markup, store_text = outcome.text, None, True
 
     if store_text:
-        await crud_messages.create(
+        published = await crud_messages.create(
             db=db,
             object=MessageCreateInternal(
                 user_id=user_uuid,
                 conversation_id=conversation_id,
                 role="assistant",
                 type="text",
-                channel="telegram",
+                channel=deliver_channel,
                 content=text,
             ),
+            schema_to_select=MessageRead,
         )
     await db.commit()
-    await ctx["redis"].enqueue_job("send_telegram_message", chat_id, text, markup)
+
+    if published is not None and cache.client is not None:
+        await publish_message(cache.client, user_uuid, published)
+    if chat_id is not None:
+        await ctx["redis"].enqueue_job("send_telegram_message", chat_id, text, markup)
+
+
+async def _newest_interrupt_message(db: Any, run_uuid: uuid_pkg.UUID) -> dict[str, Any] | None:
+    """The interrupt message `post_interrupt` just stored for this run (newest, since a re-suspension
+    appends a fresh one) — fetched to publish, as `post_interrupt` returns the keyboard, not the row."""
+    result = await crud_messages.get_multi(
+        db=db,
+        agent_run_id=run_uuid,
+        type="interrupt",
+        sort_columns="seq",
+        sort_orders="desc",
+        limit=1,
+        schema_to_select=MessageRead,
+        return_total_count=False,
+    )
+    rows = result["data"]
+    return rows[0] if rows else None  # type: ignore[index,return-value]
 
 
 def _ask_answer(message: dict[str, Any], option_ids: list[str] | None, text: str | None) -> str | list[str]:
@@ -484,11 +514,18 @@ def _ask_answer(message: dict[str, Any], option_ids: list[str] | None, text: str
 
 
 async def resume_agent_ask(
-    ctx: dict[str, Any], user_id: str, chat_id: int, run_id: str, option_ids: list[str] | None, text: str | None
+    ctx: dict[str, Any],
+    user_id: str,
+    chat_id: int | None,
+    run_id: str,
+    option_ids: list[str] | None,
+    text: str | None,
 ) -> None:
     """Resume a suspended run after the user answers an `ask_user` interrupt (Feature 1.11), by tap
-    (option ids) or by typing (free text). Claiming the run (`awaiting_answer` -> `running`) makes a
-    second answer a no-op; the interrupt message is resolved so the UI shows what was chosen."""
+    (option ids) or by typing (free text). `chat_id is None` is an in-app answer — the resume delivers
+    over SSE, not Telegram (Feature Fb), so an in-app-only user can use interrupts. Claiming the run
+    (`awaiting_answer` -> `running`) makes a second answer a no-op; the interrupt message is resolved
+    so the UI shows what was chosen."""
     user_uuid = uuid_pkg.UUID(user_id)
     run_uuid = uuid_pkg.UUID(run_id)
     async with local_session() as db:
@@ -512,7 +549,7 @@ async def resume_agent_ask(
             option_id=(option_ids[0] if option_ids and not multiselect else None),
             option_ids=(option_ids if multiselect else None),
             text=text,
-            channel="telegram",
+            channel="telegram" if chat_id is not None else "in_app",
         )
         await db.commit()
 

@@ -37,7 +37,9 @@ from ..integrations.google_calendar import calendar_create_event, calendar_list_
 from ..integrations.token_refresh import get_valid_access_token
 from ..logger import logging
 from ..notifications.preferences import telegram_type_enabled
+from ..realtime.stream import publish_message
 from ..telegram.client import build_inline_keyboard
+from ..utils import cache
 from .audit import record_scouring_audit
 from .candidates import bucket_candidates
 from .compose import compose_scouring
@@ -116,6 +118,9 @@ async def run_scouring_scan(ctx: dict[str, Any], user_id: str) -> None:
         await record_scouring_audit(
             db, user_uuid, row["conversation_id"], gap_start=gap_start, gap_end=gap_end, option_count=len(options)
         )
+        # SSE is the second delivery adapter alongside Telegram (PRD §6.4) — additive, best-effort.
+        if cache.client is not None:
+            await publish_message(cache.client, user_uuid, row)
         await _deliver_scouring_to_telegram(db, ctx["redis"], user, row)
 
 

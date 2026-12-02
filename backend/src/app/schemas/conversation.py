@@ -15,6 +15,15 @@ class ConversationBase(BaseModel):
     briefing_date: date | None = None
 
 
+class ConversationCreate(BaseModel):
+    """Public input for `POST /conversations` (Feature Fb): a blank `user_started` thread. `title` is
+    optional — left out, it defaults to a placeholder that the first message auto-replaces (N-54)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = None
+
+
 class ConversationCreateInternal(ConversationBase):
     """Created internally (the routing rule's get-or-create, the briefing job). `last_activity_at`
     is set by the DB default at creation, then bumped by the `send` transition."""

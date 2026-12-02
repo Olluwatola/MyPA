@@ -1936,7 +1936,7 @@
           "feed"
         ],
         "summary": "Read Feed",
-        "description": "Newest first, `limit` per page; pass the response's `next_before` as `before` for the next\n(older) page. `next_before` is set whenever a page came back full, so the last page can be\nempty (FastCRUD's cursor rule). The order key is `seq`, which the SSE stream will also use\nas its event id. Answers `304` when the browser's copy is current (core/utils/etag.py).",
+        "description": "Newest first, `limit` per page; pass the response's `next_before` as `before` for the next\n(older) page. `next_before` is set whenever a page came back full, so the last page can be\nempty (FastCRUD's cursor rule). The order key is `seq`, which the SSE stream also uses as its\nevent id. `conversation_id` scopes the page to one thread (the per-conversation history F1.2\nreads); omitted, it's the flat cross-conversation feed. The `user_id` filter already tenant-scopes\nthe rows, so an id that isn't the caller's simply returns an empty page. Answers `304` when the\nbrowser's copy is current (core/utils/etag.py).",
         "operationId": "read_feed_api_v1_feed_get",
         "security": [
           {
@@ -1971,6 +1971,23 @@
               "minimum": 1,
               "default": 30,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "conversation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Conversation Id"
             }
           }
         ],
@@ -2041,6 +2058,288 @@
                 "schema": {
                   "$ref": "#/components/schemas/FeedResponseRead"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/conversations": {
+      "get": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Read Conversations",
+        "description": "The sidebar list, most-recently-active first (the `ix_conversation_user_id_last_activity_at`\nindex walk). Answers `304` when the browser's cached copy is still current (core/utils/etag.py).",
+        "operationId": "read_conversations_api_v1_conversations_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "items_per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Items Per Page"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedListResponse_ConversationRead_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Write Conversation",
+        "description": "Start a blank `user_started` thread. No message yet \u2014 the first `POST \u2026/messages` auto-titles\nit if the caller left the title blank (N-54).",
+        "operationId": "write_conversation_api_v1_conversations_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConversationCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/conversations/{conversation_id}": {
+      "patch": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Patch Conversation",
+        "description": "Rename a conversation (N-54). Owner-checked.",
+        "operationId": "patch_conversation_api_v1_conversations__conversation_id__patch",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConversationUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/conversations/{conversation_id}/messages": {
+      "post": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Write Conversation Message",
+        "description": "Persist the user turn, bump the conversation's recency, auto-title it if still untitled, publish\nthe turn to the live stream, and enqueue `run_chat_reply`. Returns the stored user message; the\nassistant reply arrives over SSE.",
+        "operationId": "write_conversation_message_api_v1_conversations__conversation_id__messages_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatMessageCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stream": {
+      "get": {
+        "tags": [
+          "stream"
+        ],
+        "summary": "Stream",
+        "description": "`text/event-stream`. Resumes from the `Last-Event-ID` header if the browser auto-reconnected,\nelse from `?last_event_id`.",
+        "operationId": "stream_api_v1_stream_get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Token"
+            }
+          },
+          {
+            "name": "last_event_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -2133,6 +2432,77 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BriefingSettingsRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/notifications/settings": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Read Notification Settings",
+        "operationId": "read_notification_settings_api_v1_notifications_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettingsRead"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Patch Notification Settings",
+        "description": "Flip the per-type Telegram toggles. The response is built from the user plus the changes,\nnever from `update()`'s return value (the D-06 lesson), re-reading the link for live health.",
+        "operationId": "patch_notification_settings_api_v1_notifications_settings_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettingsRead"
                 }
               }
             }
@@ -2479,6 +2849,168 @@
         ],
         "title": "CalendarEventSnapshot",
         "description": "One of today's calendar events as the briefing saw it \u2014 start/end in the user's zone, or\nempty for an all-day event. Kept so the follow-up can use exact times. `id` (Google event id) is\nthe source ref a briefing bullet/direction cites."
+      },
+      "ChatMessageCreate": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "ChatMessageCreate",
+        "description": "Post a user turn into a conversation (Feature Fb, `POST /conversations/{id}/messages`). The\nassistant reply is produced by the `run_chat_reply` job and arrives over SSE, not in the POST\nresponse."
+      },
+      "ConversationCreate": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ConversationCreate",
+        "description": "Public input for `POST /conversations` (Feature Fb): a blank `user_started` thread. `title` is\noptional \u2014 left out, it defaults to a placeholder that the first message auto-replaces (N-54)."
+      },
+      "ConversationRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "daily_briefing",
+              "user_started",
+              "clarification"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "briefing_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Briefing Date"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "User Id"
+          },
+          "last_activity_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Activity At"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "summary_through_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary Through Seq"
+          },
+          "extracted_through_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extracted Through Seq"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "user_id",
+          "last_activity_at"
+        ],
+        "title": "ConversationRead"
+      },
+      "ConversationUpdate": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ConversationUpdate",
+        "description": "Public update \u2014 only the title is user-editable (rename, N-54). Routed from the\nconversation-navigation work, not this slice."
       },
       "FeedOption": {
         "properties": {
@@ -3214,6 +3746,9 @@
                 "$ref": "#/components/schemas/InterruptPayload"
               },
               {
+                "$ref": "#/components/schemas/ScouringPayload"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -3339,6 +3874,70 @@
         ],
         "title": "MessageRead"
       },
+      "NotificationSettingsRead": {
+        "properties": {
+          "briefing": {
+            "type": "boolean",
+            "title": "Briefing"
+          },
+          "scouring": {
+            "type": "boolean",
+            "title": "Scouring"
+          },
+          "telegram_linked": {
+            "type": "boolean",
+            "title": "Telegram Linked"
+          },
+          "telegram_health": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TelegramHealthRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "briefing",
+          "scouring",
+          "telegram_linked"
+        ],
+        "title": "NotificationSettingsRead",
+        "description": "The per-type Telegram toggle matrix + whether Telegram is linked and, if so, its health.\nIn-app delivery is always on (every proactive producer writes the in-app message first), so it\nisn't a toggle here."
+      },
+      "NotificationSettingsUpdate": {
+        "properties": {
+          "briefing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Briefing"
+          },
+          "scouring": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scouring"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NotificationSettingsUpdate",
+        "description": "Per-type Telegram toggles; both optional, neither clearable (an explicit null is rejected)."
+      },
       "NotionIntegrationStatus": {
         "properties": {
           "connected": {
@@ -3448,6 +4047,54 @@
         ],
         "title": "OnboardingStatusRead",
         "description": "Public response shape for `GET /onboarding/status` and `POST /onboarding/run`."
+      },
+      "PaginatedListResponse_ConversationRead_": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationRead"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "items_per_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Items Per Page"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "total_count",
+          "has_more"
+        ],
+        "title": "PaginatedListResponse[ConversationRead]"
       },
       "PaginatedListResponse_GoalRead_": {
         "properties": {
@@ -3587,6 +4234,44 @@
           "timestamp"
         ],
         "title": "ReadyCheck"
+      },
+      "ScouringPayload": {
+        "properties": {
+          "gap_start": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Gap Start"
+          },
+          "gap_end": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Gap End"
+          },
+          "option_tasks": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Option Tasks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "gap_start",
+          "gap_end",
+          "option_tasks"
+        ],
+        "title": "ScouringPayload",
+        "description": "Payload for a `type=\"scouring_suggestion\"` message (Feature 1.12): the free-time gap being\noffered, and per option id the task behind it \u2014 None for the Rest option and the ambient wellness\noption (which create nothing). `extra=\"forbid\"` keeps it disjoint from the other payload types."
       },
       "SourceRef": {
         "properties": {
@@ -4094,6 +4779,37 @@
           "id"
         ],
         "title": "TelegramChat"
+      },
+      "TelegramHealthRead": {
+        "properties": {
+          "healthy": {
+            "type": "boolean",
+            "title": "Healthy"
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "title": "Consecutive Failures"
+          },
+          "last_failure_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Failure At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "healthy",
+          "consecutive_failures"
+        ],
+        "title": "TelegramHealthRead",
+        "description": "Computed from the link's failure counters (core/notifications/health.py) \u2014 never stored."
       },
       "TelegramIntegrationStatus": {
         "properties": {

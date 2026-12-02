@@ -574,8 +574,11 @@ export interface paths {
          * Read Feed
          * @description Newest first, `limit` per page; pass the response's `next_before` as `before` for the next
          *     (older) page. `next_before` is set whenever a page came back full, so the last page can be
-         *     empty (FastCRUD's cursor rule). The order key is `seq`, which the SSE stream will also use
-         *     as its event id. Answers `304` when the browser's copy is current (core/utils/etag.py).
+         *     empty (FastCRUD's cursor rule). The order key is `seq`, which the SSE stream also uses as its
+         *     event id. `conversation_id` scopes the page to one thread (the per-conversation history F1.2
+         *     reads); omitted, it's the flat cross-conversation feed. The `user_id` filter already tenant-scopes
+         *     the rows, so an id that isn't the caller's simply returns an empty page. Answers `304` when the
+         *     browser's copy is current (core/utils/etag.py).
          */
         get: operations["read_feed_api_v1_feed_get"];
         put?: never;
@@ -602,6 +605,95 @@ export interface paths {
          *     Answerable types: today's briefing, and a 1.11 `interrupt` (single or multi-select).
          */
         post: operations["write_feed_response_api_v1_feed__message_id__response_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Conversations
+         * @description The sidebar list, most-recently-active first (the `ix_conversation_user_id_last_activity_at`
+         *     index walk). Answers `304` when the browser's cached copy is still current (core/utils/etag.py).
+         */
+        get: operations["read_conversations_api_v1_conversations_get"];
+        put?: never;
+        /**
+         * Write Conversation
+         * @description Start a blank `user_started` thread. No message yet — the first `POST …/messages` auto-titles
+         *     it if the caller left the title blank (N-54).
+         */
+        post: operations["write_conversation_api_v1_conversations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/conversations/{conversation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Conversation
+         * @description Rename a conversation (N-54). Owner-checked.
+         */
+        patch: operations["patch_conversation_api_v1_conversations__conversation_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/conversations/{conversation_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Write Conversation Message
+         * @description Persist the user turn, bump the conversation's recency, auto-title it if still untitled, publish
+         *     the turn to the live stream, and enqueue `run_chat_reply`. Returns the stored user message; the
+         *     assistant reply arrives over SSE.
+         */
+        post: operations["write_conversation_message_api_v1_conversations__conversation_id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream
+         * @description `text/event-stream`. Resumes from the `Last-Event-ID` header if the browser auto-reconnected,
+         *     else from `?last_event_id`.
+         */
+        get: operations["stream_api_v1_stream_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -650,6 +742,28 @@ export interface paths {
          *     from the user plus the changes, never from `update()`'s return value (the D-06 lesson).
          */
         patch: operations["patch_briefing_settings_api_v1_briefing_settings_patch"];
+        trace?: never;
+    };
+    "/api/v1/notifications/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Notification Settings */
+        get: operations["read_notification_settings_api_v1_notifications_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Notification Settings
+         * @description Flip the per-type Telegram toggles. The response is built from the user plus the changes,
+         *     never from `update()`'s return value (the D-06 lesson), re-reading the link for live health.
+         */
+        patch: operations["patch_notification_settings_api_v1_notifications_settings_patch"];
         trace?: never;
     };
     "/api/v1/usage": {
@@ -781,6 +895,71 @@ export interface components {
             all_day: boolean;
             /** Id */
             id?: string | null;
+        };
+        /**
+         * ChatMessageCreate
+         * @description Post a user turn into a conversation (Feature Fb, `POST /conversations/{id}/messages`). The
+         *     assistant reply is produced by the `run_chat_reply` job and arrives over SSE, not in the POST
+         *     response.
+         */
+        ChatMessageCreate: {
+            /** Content */
+            content: string;
+        };
+        /**
+         * ConversationCreate
+         * @description Public input for `POST /conversations` (Feature Fb): a blank `user_started` thread. `title` is
+         *     optional — left out, it defaults to a placeholder that the first message auto-replaces (N-54).
+         */
+        ConversationCreate: {
+            /** Title */
+            title?: string | null;
+        };
+        /** ConversationRead */
+        ConversationRead: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id?: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "daily_briefing" | "user_started" | "clarification";
+            /** Title */
+            title: string;
+            /** Briefing Date */
+            briefing_date?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+            /**
+             * Last Activity At
+             * Format: date-time
+             */
+            last_activity_at: string;
+            /** Summary */
+            summary?: string | null;
+            /** Summary Through Seq */
+            summary_through_seq?: number | null;
+            /** Extracted Through Seq */
+            extracted_through_seq?: number | null;
+        };
+        /**
+         * ConversationUpdate
+         * @description Public update — only the title is user-editable (rename, N-54). Routed from the
+         *     conversation-navigation work, not this slice.
+         */
+        ConversationUpdate: {
+            /** Title */
+            title?: string | null;
         };
         /**
          * FeedOption
@@ -1071,7 +1250,7 @@ export interface components {
             /** Content */
             content: string;
             /** Payload */
-            payload?: components["schemas"]["BriefingPayload"] | components["schemas"]["InterruptPayload"] | null;
+            payload?: components["schemas"]["BriefingPayload"] | components["schemas"]["InterruptPayload"] | components["schemas"]["ScouringPayload"] | null;
             /** Options */
             options?: components["schemas"]["FeedOption"][] | null;
             /** Reply To Id */
@@ -1093,6 +1272,31 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /**
+         * NotificationSettingsRead
+         * @description The per-type Telegram toggle matrix + whether Telegram is linked and, if so, its health.
+         *     In-app delivery is always on (every proactive producer writes the in-app message first), so it
+         *     isn't a toggle here.
+         */
+        NotificationSettingsRead: {
+            /** Briefing */
+            briefing: boolean;
+            /** Scouring */
+            scouring: boolean;
+            /** Telegram Linked */
+            telegram_linked: boolean;
+            telegram_health?: components["schemas"]["TelegramHealthRead"] | null;
+        };
+        /**
+         * NotificationSettingsUpdate
+         * @description Per-type Telegram toggles; both optional, neither clearable (an explicit null is rejected).
+         */
+        NotificationSettingsUpdate: {
+            /** Briefing */
+            briefing?: boolean | null;
+            /** Scouring */
+            scouring?: boolean | null;
         };
         /**
          * NotionIntegrationStatus
@@ -1136,6 +1340,19 @@ export interface components {
             /** Onboarding Completed At */
             onboarding_completed_at?: string | null;
         };
+        /** PaginatedListResponse[ConversationRead] */
+        PaginatedListResponse_ConversationRead_: {
+            /** Data */
+            data: components["schemas"]["ConversationRead"][];
+            /** Total Count */
+            total_count: number;
+            /** Has More */
+            has_more: boolean;
+            /** Page */
+            page?: number | null;
+            /** Items Per Page */
+            items_per_page?: number | null;
+        };
         /** PaginatedListResponse[GoalRead] */
         PaginatedListResponse_GoalRead_: {
             /** Data */
@@ -1178,6 +1395,28 @@ export interface components {
             redis: string;
             /** Timestamp */
             timestamp: string;
+        };
+        /**
+         * ScouringPayload
+         * @description Payload for a `type="scouring_suggestion"` message (Feature 1.12): the free-time gap being
+         *     offered, and per option id the task behind it — None for the Rest option and the ambient wellness
+         *     option (which create nothing). `extra="forbid"` keeps it disjoint from the other payload types.
+         */
+        ScouringPayload: {
+            /**
+             * Gap Start
+             * Format: date-time
+             */
+            gap_start: string;
+            /**
+             * Gap End
+             * Format: date-time
+             */
+            gap_end: string;
+            /** Option Tasks */
+            option_tasks: {
+                [key: string]: string | null;
+            };
         };
         /**
          * SourceRef
@@ -1359,6 +1598,18 @@ export interface components {
         TelegramChat: {
             /** Id */
             id: number;
+        };
+        /**
+         * TelegramHealthRead
+         * @description Computed from the link's failure counters (core/notifications/health.py) — never stored.
+         */
+        TelegramHealthRead: {
+            /** Healthy */
+            healthy: boolean;
+            /** Consecutive Failures */
+            consecutive_failures: number;
+            /** Last Failure At */
+            last_failure_at?: string | null;
         };
         /** TelegramIntegrationStatus */
         TelegramIntegrationStatus: {
@@ -2625,6 +2876,7 @@ export interface operations {
             query?: {
                 before?: number | null;
                 limit?: number;
+                conversation_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -2674,6 +2926,173 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FeedResponseRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_conversations_api_v1_conversations_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                items_per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaginatedListResponse_ConversationRead_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    write_conversation_api_v1_conversations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConversationCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_conversation_api_v1_conversations__conversation_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConversationUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    write_conversation_message_api_v1_conversations__conversation_id__messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatMessageCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_api_v1_stream_get: {
+        parameters: {
+            query: {
+                token: string;
+                last_event_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -2747,6 +3166,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BriefingSettingsRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_notification_settings_api_v1_notifications_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettingsRead"];
+                };
+            };
+        };
+    };
+    patch_notification_settings_api_v1_notifications_settings_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettingsRead"];
                 };
             };
             /** @description Validation Error */
