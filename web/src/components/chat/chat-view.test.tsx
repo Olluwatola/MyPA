@@ -109,10 +109,10 @@ describe("ChatView", () => {
     server.use(
       http.get(`${API}/integrations/status`, () =>
         HttpResponse.json({
-          email: { connected: false, account: null, connected_at: null },
-          calendar: { connected: true, account: null, connected_at: null },
-          telegram: { linked: false },
-          notion: { connected: false, workspace_name: null, shared_page_count: 0, connected_at: null },
+          email: { connected: true, account: null, connected_at: null, needs_reconnect: true },
+          calendar: { connected: true, account: null, connected_at: null, needs_reconnect: false },
+          telegram: { connected: false },
+          notion: { connected: false, workspace_name: null, shared_page_count: 0, needs_reconnect: false },
         }),
       ),
     );
