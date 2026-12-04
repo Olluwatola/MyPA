@@ -20,7 +20,7 @@ from ..logger import logging
 
 logger = logging.getLogger(__name__)
 
-PRICE_VERSION = "2026-11-28"  # bump whenever a rate below changes
+PRICE_VERSION = "2026-12-04"  # bump whenever a rate below changes
 
 _MTOK = Decimal(1_000_000)
 
@@ -38,6 +38,9 @@ MODEL_PRICES: dict[str, ModelPrice] = {
     "gpt-5": ModelPrice(Decimal("1.25"), Decimal("10")),
     "gpt-5-mini": ModelPrice(Decimal("0.25"), Decimal("2")),
     "gpt-5-nano": ModelPrice(Decimal("0.05"), Decimal("0.40")),
+    "gemini-3.1-pro-preview": ModelPrice(Decimal("1.25"), Decimal("10")),
+    "gemini-3.5-flash": ModelPrice(Decimal("0.30"), Decimal("2.50")),
+    "gemini-3.5-flash-lite": ModelPrice(Decimal("0.10"), Decimal("0.40")),
     # Self-hosted Ollama models cost nothing to call; tokens are still recorded, cost 0.
     "llama3.1:70b": ModelPrice(Decimal(0), Decimal(0)),
     "llama3.1:8b": ModelPrice(Decimal(0), Decimal(0)),

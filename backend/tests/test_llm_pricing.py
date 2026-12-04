@@ -13,6 +13,10 @@ class TestCostFor:
         assert cost_for("some-brand-new-model", prompt_tokens=1000, completion_tokens=1000) == Decimal(0)
         assert "No price for model" in caplog.text
 
+    def test_gemini_model_is_priced(self):
+        # gemini-3.5-flash: $0.30 / 1M input, $2.50 / 1M output.
+        assert cost_for("gemini-3.5-flash", prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal("2.80")
+
     def test_zero_token_call_is_zero(self):
         assert cost_for("claude-opus-5", prompt_tokens=0, completion_tokens=0) == Decimal(0)
 

@@ -37,4 +37,14 @@ def build_llm_provider(tier: LlmTier, settings: LlmTierSettings) -> LlmProvider:
             provider_label="ollama",
         )
 
+    if provider_name == "gemini":
+        # Google's OpenAI-compatible endpoint — same adapter, just another base_url/key.
+        model = getattr(settings, f"LLM_TIER_{tier_upper}_GEMINI_MODEL")
+        return OpenAiCompatibleLlmProvider(
+            base_url=settings.GEMINI_BASE_URL,
+            api_key=settings.GEMINI_API_KEY.get_secret_value(),
+            model=model,
+            provider_label="gemini",
+        )
+
     raise ValueError(f"Unknown LLM provider '{provider_name}' for tier '{tier}'")
