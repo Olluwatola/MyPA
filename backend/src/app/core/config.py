@@ -27,6 +27,10 @@ class FileLoggerSettings(BaseSettings):
     FILE_LOG_BACKUP_COUNT: int = 5
     FILE_LOG_FORMAT_JSON: bool = True
     FILE_LOG_LEVEL: str = "INFO"
+    # Log file name. None → auto: "worker.log" in the ARQ worker process, "app.log" in the API.
+    # Keeping the two processes on separate files avoids them fighting over the same handle on
+    # rotation (Windows raises WinError 32) and lets each be searched on its own.
+    FILE_LOG_NAME: str | None = None
 
     # Include request ID, path, method, client host, and status code in the file log
     FILE_LOG_INCLUDE_REQUEST_ID: bool = True

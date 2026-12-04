@@ -2,6 +2,7 @@
 
 import logging
 import os
+import sys
 from logging.handlers import RotatingFileHandler
 
 import structlog
@@ -94,9 +95,19 @@ LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "logs")
 os.makedirs(LOG_DIR, exist_ok=True)
 
 
+def _log_file_name() -> str:
+    """Per-process log file so the API and the ARQ worker don't share one handle (they'd
+    collide on rotation — WinError 32 on Windows). Explicit `FILE_LOG_NAME` wins; otherwise
+    the worker (launched as `arq ...WorkerSettings`) writes worker.log, the API app.log."""
+    if settings.FILE_LOG_NAME:
+        return settings.FILE_LOG_NAME
+    is_worker = any("WorkerSettings" in arg for arg in sys.argv)
+    return "worker.log" if is_worker else "app.log"
+
+
 # File handler configuration
 file_handler = RotatingFileHandler(
-    filename=os.path.join(LOG_DIR, "app.log"),
+    filename=os.path.join(LOG_DIR, _log_file_name()),
     maxBytes=settings.FILE_LOG_MAX_BYTES,
     backupCount=settings.FILE_LOG_BACKUP_COUNT,
 )
