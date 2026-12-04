@@ -100,6 +100,7 @@ class OpenAiCompatibleLlmProvider:
                         "id": tc.id,
                         "type": "function",
                         "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
+                        **({"extra_content": tc.extra_content} if tc.extra_content else {}),
                     }
                     for tc in m.tool_calls
                 ],
@@ -113,6 +114,7 @@ class OpenAiCompatibleLlmProvider:
                 id=tc["id"],
                 name=tc["function"]["name"],
                 arguments=json.loads(tc["function"]["arguments"] or "{}"),
+                extra_content=tc.get("extra_content"),
             )
             for tc in message.get("tool_calls") or []
         ]

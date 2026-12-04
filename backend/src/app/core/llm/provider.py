@@ -19,6 +19,10 @@ class ToolCall(BaseModel):
     id: str
     name: str
     arguments: dict
+    # Opaque provider passthrough echoed back verbatim on the replayed assistant turn. Gemini 3's
+    # OpenAI-compat endpoint returns a thought_signature here and 400s if it isn't sent back; other
+    # providers omit it, so carrying it is a no-op for them.
+    extra_content: dict | None = None
 
 
 class ToolDefinition(BaseModel):

@@ -37,7 +37,7 @@ from .memory.extraction_jobs import run_conversation_extraction, sweep_stale_con
 from .notion.completion_sync import sync_status_to_notion
 from .notion.jobs import process_notion_content_updated, reconcile_notion_pages, run_notion_initial_extraction
 from .scouring.jobs import apply_scouring_choice, enqueue_due_scouring, run_scouring_scan
-from .setup import build_llm_service
+from .setup import build_llm_service, close_redis_cache_pool, create_redis_cache_pool
 from .tasks.jobs import TASK_FIELD_GUESS_MAX_TRIES, guess_task_fields
 from .telegram.jobs import (
     process_telegram_callback,
@@ -56,6 +56,13 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # Let worker-side code enqueue follow-on jobs the way the API does (e.g. an agent write tool
     # pushing a task/goal status change to Notion). ARQ sets ctx["redis"] before on_startup runs.
     queue.pool = ctx["redis"]
+    # Sets cache.client so jobs can publish to a user's SSE stream (run_chat_reply's assistant turn).
+    # The API does this in its lifespan; the worker is a separate process and needs its own.
+    await create_redis_cache_pool()
+
+
+async def on_shutdown(ctx: dict[str, Any]) -> None:
+    await close_redis_cache_pool()
 
 
 async def on_job_start(ctx: dict[str, Any]) -> None:
@@ -139,6 +146,7 @@ class WorkerSettings:
         cron(sweep_stale_conversation_extractions, minute={0, 15, 30, 45}),  # every 15 min
     ]
     on_startup = on_startup
+    on_shutdown = on_shutdown
     on_job_start = on_job_start
     on_job_end = on_job_end
     redis_settings = RedisSettings(host=settings.REDIS_QUEUE_HOST, port=settings.REDIS_QUEUE_PORT)
