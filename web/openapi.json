@@ -311,7 +311,7 @@
           "users"
         ],
         "summary": "Erase Current User",
-        "description": "Delete the account for good. Every child table FKs users.id ON DELETE CASCADE\n(integration_connection, conversations/messages, memory + its embeddings, telegram_link,\nnotion_*, goals, tasks, \u2026), so the hard delete takes the user's data with it \u2014 this is the\nPRD's memory-deletion path. The current access token is blacklisted so it can't be replayed\nbefore it expires.",
+        "description": "Delete the account for good. Every child table FKs users.id ON DELETE CASCADE\n(integration_connection, conversations/messages, memory + its embeddings, telegram_link,\nnotion_*, goals, tasks, …), so the hard delete takes the user's data with it — this is the\nPRD's memory-deletion path. The current access token is blacklisted so it can't be replayed\nbefore it expires.",
         "operationId": "erase_current_user_api_v1_users_me_delete",
         "responses": {
           "204": {
@@ -416,7 +416,7 @@
           "memory"
         ],
         "summary": "Read Memory",
-        "description": "The current user's stored memory items, newest first \u2014 the Settings \"Privacy\" list.",
+        "description": "The current user's stored memory items, newest first — the Settings \"Privacy\" list.",
         "operationId": "read_memory_api_v1_memory_get",
         "security": [
           {
@@ -476,7 +476,7 @@
           "memory"
         ],
         "summary": "Erase All Memory",
-        "description": "Clear my memory \u2014 hard-deletes every memory item the user owns (embeddings cascade at\nthe DB). Does not touch the account.",
+        "description": "Clear my memory — hard-deletes every memory item the user owns (embeddings cascade at\nthe DB). Does not touch the account.",
         "operationId": "erase_all_memory_api_v1_memory_delete",
         "security": [
           {
@@ -503,7 +503,7 @@
           "memory"
         ],
         "summary": "Erase Memory",
-        "description": "Hard-delete one memory item. Same opaque 404 whether it's missing or another user's \u2014\nnever reveals that someone else's item exists. Its embedding cascades at the DB.",
+        "description": "Hard-delete one memory item. Same opaque 404 whether it's missing or another user's —\nnever reveals that someone else's item exists. Its embedding cascades at the DB.",
         "operationId": "erase_memory_api_v1_memory__memory_id__delete",
         "security": [
           {
@@ -854,7 +854,7 @@
           "onboarding"
         ],
         "summary": "Run Onboarding",
-        "description": "Same action serves the first automatic run (fired from the OAuth callback) and any\nlater resume \u2014 always regenerates and overwrites the prior suggestion set. Refused once\nonboarding is finished (re-running it from Settings is out of scope).",
+        "description": "Same action serves the first automatic run (fired from the OAuth callback) and any\nlater resume — always regenerates and overwrites the prior suggestion set. Refused once\nonboarding is finished (re-running it from Settings is out of scope).",
         "operationId": "run_onboarding_api_v1_onboarding_run_post",
         "responses": {
           "202": {
@@ -881,8 +881,35 @@
           "onboarding"
         ],
         "summary": "Get Onboarding Status",
-        "description": "`get_current_user` already returns the full raw dict including the three\nonboarding columns \u2014 no extra DB round trip needed.",
+        "description": "`get_current_user` already returns the full raw dict including the three\nonboarding columns — no extra DB round trip needed.",
         "operationId": "get_onboarding_status_api_v1_onboarding_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingStatusRead"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/onboarding/proceed": {
+      "post": {
+        "tags": [
+          "onboarding"
+        ],
+        "summary": "Proceed Onboarding",
+        "description": "Lets the user into the app without finishing goal synthesis. Sets\n`onboarding_completed_at` (the app gate — see auth/redirects on the frontend) but\ndeliberately leaves `onboarding_status` alone: a synthesis run that finishes afterward\nstill satisfies the `pending` guard in `_write_onboarding_result_if_pending`, so its\nsuggestions land and the user confirms them later from Settings. Idempotent — the first\ncall wins so the real \"entered app\" time is preserved.",
+        "operationId": "proceed_onboarding_api_v1_onboarding_proceed_post",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -908,7 +935,7 @@
           "onboarding"
         ],
         "summary": "Submit Onboarding Goals",
-        "description": "Zero items in both lists is valid (onboarding is optional per-item) \u2014 still marks\n`completed`. `memory_record_id` stays `NULL` for every suggestion-derived goal \u2014\nsynthesis spans many extraction records, not one FK-able one.\n\nA checked suggestion the user already has a goal for is not created again (its open\nmatch gets its blanks filled instead \u2014 core/goals/onboarding.py), so the response lists\nonly newly created goals. Typed `additional_goals` are not deduped: like `POST /goals`,\nthe user typed them on purpose.\n\nAlso the wizard's \"Skip for now\": allowed while the inbox read is still `pending` (or\nfailed back to `not_started`) as long as no suggestions are checked \u2014 there are none\nto check until `ready`. A run that finishes after this leaves `completed` alone (its\nwrites are conditional on `pending` \u2014 core/integrations/jobs.py).",
+        "description": "Zero items in both lists is valid (onboarding is optional per-item) — still marks\n`completed`. `memory_record_id` stays `NULL` for every suggestion-derived goal —\nsynthesis spans many extraction records, not one FK-able one.\n\nA checked suggestion the user already has a goal for is not created again (its open\nmatch gets its blanks filled instead — core/goals/onboarding.py), so the response lists\nonly newly created goals. Typed `additional_goals` are not deduped: like `POST /goals`,\nthe user typed them on purpose.\n\nThis is the explicit \"confirm my goals\" action, reached from the wizard's goals step\n(at `ready`) and from the Settings goal-synthesis section. Submitting with no items is\nvalid and still marks `completed` (confirming an empty set). To enter the app *without*\nconfirming — leaving synthesis running — use `/proceed` instead.",
         "operationId": "submit_onboarding_goals_api_v1_onboarding_goals_post",
         "requestBody": {
           "content": {
@@ -1784,7 +1811,7 @@
           "goals"
         ],
         "summary": "Read Goals",
-        "description": "`status` takes several values (`?status=open&status=paused` for an \"active goals\"\nview). Newest first \u2014 the tasks list's \"open first\" trick relies on the alphabetical\norder of two statuses and doesn't work with four. Answers `304` when the browser's\ncached copy is still current (core/utils/etag.py).",
+        "description": "`status` takes several values (`?status=open&status=paused` for an \"active goals\"\nview). Newest first — the tasks list's \"open first\" trick relies on the alphabetical\norder of two statuses and doesn't work with four. Answers `304` when the browser's\ncached copy is still current (core/utils/etag.py).",
         "operationId": "read_goals_api_v1_goals_get",
         "security": [
           {
@@ -2326,7 +2353,7 @@
           "conversations"
         ],
         "summary": "Write Conversation",
-        "description": "Start a blank `user_started` thread. No message yet \u2014 the first `POST \u2026/messages` auto-titles\nit if the caller left the title blank (N-54).",
+        "description": "Start a blank `user_started` thread. No message yet — the first `POST …/messages` auto-titles\nit if the caller left the title blank (N-54).",
         "operationId": "write_conversation_api_v1_conversations_post",
         "security": [
           {
@@ -2717,7 +2744,7 @@
           "usage"
         ],
         "summary": "Read Usage",
-        "description": "`user_id` defaults to the caller. A caller may only query another user's usage if they are\na superuser \u2014 otherwise 403.",
+        "description": "`user_id` defaults to the caller. A caller may only query another user's usage if they are\na superuser — otherwise 403.",
         "operationId": "read_usage_api_v1_usage_get",
         "security": [
           {
@@ -2782,7 +2809,7 @@
           "authorize_url"
         ],
         "title": "AuthorizeUrlRead",
-        "description": "Returned by the Google and Notion `/connect` routes. The SPA calls them with a Bearer\ntoken and then navigates to `authorize_url` itself \u2014 a 302 from a `fetch` can't be\nfollowed into a third-party consent screen."
+        "description": "Returned by the Google and Notion `/connect` routes. The SPA calls them with a Bearer\ntoken and then navigates to `authorize_url` itself — a 302 from a `fetch` can't be\nfollowed into a third-party consent screen."
       },
       "Body_login_for_access_token_api_v1_login_post": {
         "properties": {
@@ -3034,7 +3061,7 @@
           "title"
         ],
         "title": "CalendarEventSnapshot",
-        "description": "One of today's calendar events as the briefing saw it \u2014 start/end in the user's zone, or\nempty for an all-day event. Kept so the follow-up can use exact times. `id` (Google event id) is\nthe source ref a briefing bullet/direction cites."
+        "description": "One of today's calendar events as the briefing saw it — start/end in the user's zone, or\nempty for an all-day event. Kept so the follow-up can use exact times. `id` (Google event id) is\nthe source ref a briefing bullet/direction cites."
       },
       "ChatMessageCreate": {
         "properties": {
@@ -3070,7 +3097,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ConversationCreate",
-        "description": "Public input for `POST /conversations` (Feature Fb): a blank `user_started` thread. `title` is\noptional \u2014 left out, it defaults to a placeholder that the first message auto-replaces (N-54)."
+        "description": "Public input for `POST /conversations` (Feature Fb): a blank `user_started` thread. `title` is\noptional — left out, it defaults to a placeholder that the first message auto-replaces (N-54)."
       },
       "ConversationRead": {
         "properties": {
@@ -3196,7 +3223,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ConversationUpdate",
-        "description": "Public update \u2014 only the title is user-editable (rename, N-54). Routed from the\nconversation-navigation work, not this slice."
+        "description": "Public update — only the title is user-editable (rename, N-54). Routed from the\nconversation-navigation work, not this slice."
       },
       "FeedOption": {
         "properties": {
@@ -3233,7 +3260,7 @@
           "label"
         ],
         "title": "FeedOption",
-        "description": "One option button on a briefing/interrupt. `id` is given by code (\"1\", \"2\", \u2026), never by the AI.\n`source_refs` grounds a briefing direction in the real items it names (1.10.11 \u00a73)."
+        "description": "One option button on a briefing/interrupt. `id` is given by code (\"1\", \"2\", …), never by the AI.\n`source_refs` grounds a briefing direction in the real items it names (1.10.11 §3)."
       },
       "FeedPageRead": {
         "properties": {
@@ -3261,7 +3288,7 @@
           "data"
         ],
         "title": "FeedPageRead",
-        "description": "The in-app feed page (GET /feed). Newest first; `next_before` is the `seq` to pass as\n`before` for the next (older) page \u2014 set whenever a page came back full, so the last page can be\nempty."
+        "description": "The in-app feed page (GET /feed). Newest first; `next_before` is the `seq` to pass as\n`before` for the next (older) page — set whenever a page came back full, so the last page can be\nempty."
       },
       "FeedResponseCreate": {
         "properties": {
@@ -3307,7 +3334,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "FeedResponseCreate",
-        "description": "Answer a message. Single-answer (briefing, single interrupt): exactly one of `option_id` or\n`text`. Multi-select interrupt (Feature 1.11): `option_ids` (the checked ids) and/or `text` \u2014\nat least one \u2014 but never together with `option_id`."
+        "description": "Answer a message. Single-answer (briefing, single interrupt): exactly one of `option_id` or\n`text`. Multi-select interrupt (Feature 1.11): `option_ids` (the checked ids) and/or `text` —\nat least one — but never together with `option_id`."
       },
       "FeedResponseRead": {
         "properties": {
@@ -3325,7 +3352,7 @@
           "message"
         ],
         "title": "FeedResponseRead",
-        "description": "`accepted` is False when the message had already been answered \u2014 `message` then shows the\nearlier answer, unchanged."
+        "description": "`accepted` is False when the message had already been answered — `message` then shows the\nearlier answer, unchanged."
       },
       "GoalCreate": {
         "properties": {
@@ -3380,7 +3407,7 @@
           "title"
         ],
         "title": "GoalCreate",
-        "description": "Public input for `POST /goals`. `horizon: None` means \"left empty \u2014 let the AI guess\nin the background\" (core/goals/jobs.py). `source` is server-set (`\"manual\"`), never\nclient-supplied."
+        "description": "Public input for `POST /goals`. `horizon: None` means \"left empty — let the AI guess\nin the background\" (core/goals/jobs.py). `source` is server-set (`\"manual\"`), never\nclient-supplied."
       },
       "GoalDeletedRead": {
         "properties": {
@@ -3592,7 +3619,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "GoalUpdate",
-        "description": "Public input for `PATCH /goals/{id}`. `status` is deliberately absent \u2014 it changes\nonly through `PATCH /goals/{id}/status`, the one place that enqueues Notion sync. An\nexplicit `null` clears `description`/`horizon`/`target_date`, but is rejected for the\nnon-nullable `title`."
+        "description": "Public input for `PATCH /goals/{id}`. `status` is deliberately absent — it changes\nonly through `PATCH /goals/{id}/status`, the one place that enqueues Notion sync. An\nexplicit `null` clears `description`/`horizon`/`target_date`, but is rejected for the\nnon-nullable `title`."
       },
       "GoogleIntegrationStatus": {
         "properties": {
@@ -3944,7 +3971,7 @@
           "created_at"
         ],
         "title": "MemoryItemRead",
-        "description": "The trimmed shape `GET /memory` returns \u2014 enough to list and pick an item to delete.\nDeliberately omits the raw embedding and the Phase-2 JSONB blobs (entities/relationships/\ngoals/preferences/tasks): large and useless to the Settings list."
+        "description": "The trimmed shape `GET /memory` returns — enough to list and pick an item to delete.\nDeliberately omits the raw embedding and the Phase-2 JSONB blobs (entities/relationships/\ngoals/preferences/tasks): large and useless to the Settings list."
       },
       "MessageRead": {
         "properties": {
@@ -4239,7 +4266,7 @@
           "connected"
         ],
         "title": "NotionIntegrationStatus",
-        "description": "`shared_page_count` counts the pages the user picked **and** their sub-pages \u2014\nNotion's search returns both, and both are readable."
+        "description": "`shared_page_count` counts the pages the user picked **and** their sub-pages —\nNotion's search returns both, and both are readable."
       },
       "OnboardingGoalsSubmitRequest": {
         "properties": {
@@ -4603,7 +4630,7 @@
           "option_tasks"
         ],
         "title": "ScouringPayload",
-        "description": "Payload for a `type=\"scouring_suggestion\"` message (Feature 1.12): the free-time gap being\noffered, and per option id the task behind it \u2014 None for the Rest option and the ambient wellness\noption (which create nothing). `extra=\"forbid\"` keeps it disjoint from the other payload types."
+        "description": "Payload for a `type=\"scouring_suggestion\"` message (Feature 1.12): the free-time gap being\noffered, and per option id the task behind it — None for the Rest option and the ambient wellness\noption (which create nothing). `extra=\"forbid\"` keeps it disjoint from the other payload types."
       },
       "SourceRef": {
         "properties": {
@@ -4627,7 +4654,7 @@
           "id"
         ],
         "title": "SourceRef",
-        "description": "Grounds a briefing bullet/direction in a real item the user owns (1.10.11 \u00a73): the frontend\nrenders it as a deep link. `id` is a str (task/goal ids are UUIDs; calendar event ids are Google\nstrings). Code validates every returned id against the ids actually passed into the call and drops\nany the model invented \u2014 it can't reference an item the user doesn't have."
+        "description": "Grounds a briefing bullet/direction in a real item the user owns (1.10.11 §3): the frontend\nrenders it as a deep link. `id` is a str (task/goal ids are UUIDs; calendar event ids are Google\nstrings). Code validates every returned id against the ids actually passed into the call and drops\nany the model invented — it can't reference an item the user doesn't have."
       },
       "SuggestedGoal": {
         "properties": {
@@ -4765,7 +4792,7 @@
           "title"
         ],
         "title": "TaskCreate",
-        "description": "Public input for `POST /tasks`. Deliberately does not inherit `TaskBase`: `None`\nfor `urgency`/`effort_level` means \"left empty \u2014 let the AI guess in the background\",\nwhich `TaskBase`'s `\"medium\"` default can't express. `source` is server-set\n(`\"manual\"`), never client-supplied. `goal_id` must be one of the user's own\nnon-deleted goals."
+        "description": "Public input for `POST /tasks`. Deliberately does not inherit `TaskBase`: `None`\nfor `urgency`/`effort_level` means \"left empty — let the AI guess in the background\",\nwhich `TaskBase`'s `\"medium\"` default can't express. `source` is server-set\n(`\"manual\"`), never client-supplied. `goal_id` must be one of the user's own\nnon-deleted goals."
       },
       "TaskDeletedRead": {
         "properties": {
@@ -5062,7 +5089,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "TaskUpdate",
-        "description": "Public input for `PATCH /tasks/{id}`. `status` is deliberately absent \u2014 it changes\nonly through `PATCH /tasks/{id}/status`, the one place that enqueues Notion sync.\nAn explicit `null` clears `description`/`due_date`/`effort_level` and unlinks\n`goal_id`, but is rejected for the non-nullable `title`/`urgency`."
+        "description": "Public input for `PATCH /tasks/{id}`. `status` is deliberately absent — it changes\nonly through `PATCH /tasks/{id}/status`, the one place that enqueues Notion sync.\nAn explicit `null` clears `description`/`due_date`/`effort_level` and unlinks\n`goal_id`, but is rejected for the non-nullable `title`/`urgency`."
       },
       "TelegramCallbackQuery": {
         "properties": {
@@ -5097,7 +5124,7 @@
           "id"
         ],
         "title": "TelegramCallbackQuery",
-        "description": "A quick-pick inline-keyboard button tap (see `core/telegram/client.py`'s\n`build_inline_keyboard`) \u2014 added for Feature 1.7's Notion clarification flow, whose\nquick-pick goal buttons need `allowed_updates=[\"message\", \"callback_query\"]` at\n`setWebhook` time to actually be delivered."
+        "description": "A quick-pick inline-keyboard button tap (see `core/telegram/client.py`'s\n`build_inline_keyboard`) — added for Feature 1.7's Notion clarification flow, whose\nquick-pick goal buttons need `allowed_updates=[\"message\", \"callback_query\"]` at\n`setWebhook` time to actually be delivered."
       },
       "TelegramChat": {
         "properties": {
@@ -5141,7 +5168,7 @@
           "consecutive_failures"
         ],
         "title": "TelegramHealthRead",
-        "description": "Computed from the link's failure counters (core/notifications/health.py) \u2014 never stored."
+        "description": "Computed from the link's failure counters (core/notifications/health.py) — never stored."
       },
       "TelegramIntegrationStatus": {
         "properties": {
@@ -5252,7 +5279,7 @@
           "update_id"
         ],
         "title": "TelegramUpdate",
-        "description": "Shape of a Telegram Bot API `Update` payload \u2014 `message` and `callback_query` are\nhandled this slice (`allowed_updates=[\"message\", \"callback_query\"]` at `setWebhook`\ntime); `edited_message`/etc are never subscribed to, so they're not modeled here."
+        "description": "Shape of a Telegram Bot API `Update` payload — `message` and `callback_query` are\nhandled this slice (`allowed_updates=[\"message\", \"callback_query\"]` at `setWebhook`\ntime); `edited_message`/etc are never subscribed to, so they're not modeled here."
       },
       "TodayBriefingRead": {
         "properties": {
@@ -5288,7 +5315,7 @@
           "briefing_enabled"
         ],
         "title": "TodayBriefingRead",
-        "description": "`briefing` is null until today's briefing exists \u2014 `next_briefing_at` lets the screen\nsay when it will arrive."
+        "description": "`briefing` is null until today's briefing exists — `next_briefing_at` lets the screen\nsay when it will arrive."
       },
       "Token": {
         "properties": {
@@ -5507,7 +5534,7 @@
           "is_superuser"
         ],
         "title": "UserRead",
-        "description": "Public shape \u2014 never exposes `hashed_password` or `oauth_sub`."
+        "description": "Public shape — never exposes `hashed_password` or `oauth_sub`."
       },
       "ValidationError": {
         "properties": {
@@ -5562,7 +5589,7 @@
           "text"
         ],
         "title": "WhatChangedItem",
-        "description": "One `what_changed` bullet plus the real items it is based on (1.10.11 \u00a73)."
+        "description": "One `what_changed` bullet plus the real items it is based on (1.10.11 §3)."
       }
     },
     "securitySchemes": {

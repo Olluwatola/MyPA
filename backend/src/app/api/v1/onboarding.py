@@ -52,6 +52,24 @@ async def get_onboarding_status(current_user: Annotated[dict, Depends(get_curren
     return current_user
 
 
+@router.post("/proceed", response_model=OnboardingStatusRead, status_code=200)
+async def proceed_onboarding(
+    current_user: Annotated[dict, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(async_get_db)],
+) -> dict[str, Any]:
+    """Lets the user into the app without finishing goal synthesis. Sets
+    `onboarding_completed_at` (the app gate — see auth/redirects on the frontend) but
+    deliberately leaves `onboarding_status` alone: a synthesis run that finishes afterward
+    still satisfies the `pending` guard in `_write_onboarding_result_if_pending`, so its
+    suggestions land and the user confirms them later from Settings. Idempotent — the first
+    call wins so the real "entered app" time is preserved."""
+    completed_at = current_user["onboarding_completed_at"]
+    if completed_at is None:
+        completed_at = datetime.now(UTC)
+        await crud_users.update(db=db, object={"onboarding_completed_at": completed_at}, id=current_user["id"])
+    return {**current_user, "onboarding_completed_at": completed_at}
+
+
 @router.post("/goals", response_model=list[GoalRead], status_code=201)
 async def submit_onboarding_goals(
     payload: OnboardingGoalsSubmitRequest,
@@ -67,10 +85,10 @@ async def submit_onboarding_goals(
     only newly created goals. Typed `additional_goals` are not deduped: like `POST /goals`,
     the user typed them on purpose.
 
-    Also the wizard's "Skip for now": allowed while the inbox read is still `pending` (or
-    failed back to `not_started`) as long as no suggestions are checked — there are none
-    to check until `ready`. A run that finishes after this leaves `completed` alone (its
-    writes are conditional on `pending` — core/integrations/jobs.py)."""
+    This is the explicit "confirm my goals" action, reached from the wizard's goals step
+    (at `ready`) and from the Settings goal-synthesis section. Submitting with no items is
+    valid and still marks `completed` (confirming an empty set). To enter the app *without*
+    confirming — leaving synthesis running — use `/proceed` instead."""
     onboarding_status = current_user["onboarding_status"]
     if onboarding_status == "completed":
         raise BadRequestException("Onboarding is already finished.")
@@ -116,7 +134,9 @@ async def submit_onboarding_goals(
             object={
                 "onboarding_status": "completed",
                 "onboarding_suggested_goals": None,
-                "onboarding_completed_at": datetime.now(UTC),
+                # Preserve an earlier "entered app" time set by /proceed, so confirming
+                # suggestions from Settings doesn't rewrite it to now.
+                "onboarding_completed_at": current_user["onboarding_completed_at"] or datetime.now(UTC),
             },
             id=current_user["id"],
         )

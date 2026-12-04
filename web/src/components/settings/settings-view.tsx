@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { useSearchNavigate } from "@/lib/use-search-state";
 import { AccountSection } from "./account-section";
 import { BriefingSection } from "./briefing-section";
+import { GoalSynthesisSection } from "./goal-synthesis-section";
 import { IntegrationsSection } from "./integrations-section";
 import { NotificationsSection } from "./notifications-section";
 import { PrivacySection } from "./privacy-section";
@@ -43,6 +44,7 @@ export function SettingsView() {
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-8 px-4 py-4 md:py-8">
       <h1 className="hidden font-serif text-title font-medium md:block">Settings</h1>
+      <GoalSynthesisSection />
       <IntegrationsSection />
       <NotificationsSection />
       <BriefingSection />

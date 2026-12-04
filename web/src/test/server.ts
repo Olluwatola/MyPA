@@ -26,7 +26,11 @@ export const handlers = [
   http.post(`${API}/refresh`, () => HttpResponse.json({ access_token: "fresh-token", token_type: "bearer" })),
   http.get(`${API}/users/me`, () => HttpResponse.json(user)),
   http.get(`${API}/onboarding/status`, () =>
-    HttpResponse.json({ onboarding_status: "completed", onboarding_suggested_goals: null, onboarding_completed_at: null }),
+    HttpResponse.json({
+      onboarding_status: "completed",
+      onboarding_suggested_goals: null,
+      onboarding_completed_at: "2026-11-30T09:00:00Z",
+    }),
   ),
   http.post(`${API}/login`, () => HttpResponse.json({ access_token: "login-token", token_type: "bearer" })),
   http.post(`${API}/register`, () => HttpResponse.json(user, { status: 201 })),

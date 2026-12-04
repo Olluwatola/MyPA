@@ -11,14 +11,15 @@ import { refreshAccessToken } from "./refresh";
 import { setAccessToken, setSessionExpiredHandler } from "./session";
 
 export type User = components["schemas"]["UserRead"];
-export type OnboardingStatus = components["schemas"]["OnboardingStatusRead"]["onboarding_status"];
 
 export type Session =
   | { status: "loading" }
   /** Boot couldn't reach the server, so it's unknown whether the user is signed in (N-45). */
   | { status: "offline" }
   | { status: "anonymous"; reason: "boot" | "logout" | "expired" }
-  | { status: "authenticated"; user: User; onboardingStatus: OnboardingStatus };
+  /** `onboarded` is the app gate: the user has entered the app (a `completed_at` is set),
+   *  which is independent of whether goal synthesis has finished (plan: background synthesis). */
+  | { status: "authenticated"; user: User; onboarded: boolean };
 
 /** While boot is `offline`, it's retried when the browser comes back online and on this timer. */
 export const BOOT_RETRY_MS = 10_000;
@@ -30,8 +31,9 @@ export type AuthContextValue = {
   login: (email: string, password: string) => Promise<void>;
   signup: (values: SignupValues) => Promise<void>;
   logout: () => Promise<void>;
-  /** F1.4 calls this when onboarding completes, so the guard lets the user into the app. */
-  setOnboardingStatus: (status: OnboardingStatus) => void;
+  /** Called when the user leaves the wizard (Finish or "I'll finish later"), so the guard lets
+   *  them into the app without waiting for a session refetch. */
+  setOnboarded: () => void;
 };
 
 export const AuthContext = createContext<AuthContextValue | null>(null);
@@ -50,7 +52,7 @@ async function loadSession(queryClient: QueryClient): Promise<Session> {
       staleTime: STALE_TIME.session,
     }),
   ]);
-  return { status: "authenticated", user, onboardingStatus: onboarding.onboarding_status };
+  return { status: "authenticated", user, onboarded: onboarding.onboarding_completed_at != null };
 }
 
 async function bootSession(queryClient: QueryClient): Promise<Session> {
@@ -150,13 +152,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSession({ status: "anonymous", reason: "logout" });
   }, [queryClient]);
 
-  const setOnboardingStatus = useCallback((onboardingStatus: OnboardingStatus) => {
-    setSession((current) => (current.status === "authenticated" ? { ...current, onboardingStatus } : current));
+  const setOnboarded = useCallback(() => {
+    setSession((current) => (current.status === "authenticated" ? { ...current, onboarded: true } : current));
   }, []);
 
   const value = useMemo(
-    () => ({ session, login, signup, logout, setOnboardingStatus }),
-    [session, login, signup, logout, setOnboardingStatus],
+    () => ({ session, login, signup, logout, setOnboarded }),
+    [session, login, signup, logout, setOnboarded],
   );
 
   return <AuthContext value={value}>{children}</AuthContext>;

@@ -103,6 +103,10 @@ def current_user_dict():
         "oauth_sub": None,
         "timezone": "UTC",
         "is_superuser": False,
+        # Mirror the real get_current_user row: the onboarding columns are always present.
+        "onboarding_status": "not_started",
+        "onboarding_suggested_goals": None,
+        "onboarding_completed_at": None,
     }
 
 

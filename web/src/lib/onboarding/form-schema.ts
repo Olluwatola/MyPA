@@ -23,6 +23,3 @@ export function toSubmitBody(values: OnboardingGoalsValues, suggestions: Suggest
     additional_goals: values.extra.filter(({ title }) => title !== "").map(({ title }) => ({ title })),
   };
 }
-
-/** "Skip for now": finishes onboarding without adding anything. */
-export const SKIP_BODY: OnboardingGoalsBody = { checked_suggestions: [], additional_goals: [] };
