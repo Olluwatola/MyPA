@@ -16,18 +16,18 @@ export const FINISH_MOMENT_MS = 1200;
  * With reduced motion, the same screen shows without the draw or the rise.
  */
 export function FinishMoment() {
-  const { setOnboardingStatus } = useAuth();
+  const { setOnboarded } = useAuth();
   const router = useRouter();
   const queryClient = useQueryClient();
 
   useEffect(() => {
     const timer = setTimeout(() => {
       queryClient.invalidateQueries({ queryKey: queryKeys.onboardingStatus });
-      setOnboardingStatus("completed");
+      setOnboarded();
       router.replace("/chat");
     }, FINISH_MOMENT_MS);
     return () => clearTimeout(timer);
-  }, [queryClient, router, setOnboardingStatus]);
+  }, [queryClient, router, setOnboarded]);
 
   return (
     <main className="flex min-h-dvh flex-col items-center justify-center gap-5 px-4">

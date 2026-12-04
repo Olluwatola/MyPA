@@ -7,6 +7,7 @@ since neither carries over from the API process.
 
 from typing import Any
 
+import structlog
 from arq import func
 from arq.connections import RedisSettings
 from arq.cron import cron
@@ -55,6 +56,19 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # Let worker-side code enqueue follow-on jobs the way the API does (e.g. an agent write tool
     # pushing a task/goal status change to Notion). ARQ sets ctx["redis"] before on_startup runs.
     queue.pool = ctx["redis"]
+
+
+async def on_job_start(ctx: dict[str, Any]) -> None:
+    """The worker's counterpart to the API's LoggerMiddleware: bind a correlation ID so every
+    log line a job emits shares one `job_id` (and attempt). Jobs log via stdlib logging, which
+    picks up these contextvars through the formatter's `merge_contextvars` foreign pre-chain.
+    The function name already appears as the structlog `logger` field (`add_logger_name`)."""
+    structlog.contextvars.clear_contextvars()
+    structlog.contextvars.bind_contextvars(job_id=ctx.get("job_id"), job_try=ctx.get("job_try"))
+
+
+async def on_job_end(ctx: dict[str, Any]) -> None:
+    structlog.contextvars.clear_contextvars()
 
 
 class WorkerSettings:
@@ -125,4 +139,6 @@ class WorkerSettings:
         cron(sweep_stale_conversation_extractions, minute={0, 15, 30, 45}),  # every 15 min
     ]
     on_startup = on_startup
+    on_job_start = on_job_start
+    on_job_end = on_job_end
     redis_settings = RedisSettings(host=settings.REDIS_QUEUE_HOST, port=settings.REDIS_QUEUE_PORT)

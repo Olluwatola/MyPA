@@ -361,6 +361,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onboarding/proceed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Proceed Onboarding
+         * @description Lets the user into the app without finishing goal synthesis. Sets
+         *     `onboarding_completed_at` (the app gate — see auth/redirects on the frontend) but
+         *     deliberately leaves `onboarding_status` alone: a synthesis run that finishes afterward
+         *     still satisfies the `pending` guard in `_write_onboarding_result_if_pending`, so its
+         *     suggestions land and the user confirms them later from Settings. Idempotent — the first
+         *     call wins so the real "entered app" time is preserved.
+         */
+        post: operations["proceed_onboarding_api_v1_onboarding_proceed_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/onboarding/goals": {
         parameters: {
             query?: never;
@@ -381,10 +406,10 @@ export interface paths {
          *     only newly created goals. Typed `additional_goals` are not deduped: like `POST /goals`,
          *     the user typed them on purpose.
          *
-         *     Also the wizard's "Skip for now": allowed while the inbox read is still `pending` (or
-         *     failed back to `not_started`) as long as no suggestions are checked — there are none
-         *     to check until `ready`. A run that finishes after this leaves `completed` alone (its
-         *     writes are conditional on `pending` — core/integrations/jobs.py).
+         *     This is the explicit "confirm my goals" action, reached from the wizard's goals step
+         *     (at `ready`) and from the Settings goal-synthesis section. Submitting with no items is
+         *     valid and still marks `completed` (confirming an empty set). To enter the app *without*
+         *     confirming — leaving synthesis running — use `/proceed` instead.
          */
         post: operations["submit_onboarding_goals_api_v1_onboarding_goals_post"];
         delete?: never;
@@ -2486,6 +2511,26 @@ export interface operations {
         };
     };
     get_onboarding_status_api_v1_onboarding_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OnboardingStatusRead"];
+                };
+            };
+        };
+    };
+    proceed_onboarding_api_v1_onboarding_proceed_post: {
         parameters: {
             query?: never;
             header?: never;

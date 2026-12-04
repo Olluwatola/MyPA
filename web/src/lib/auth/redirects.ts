@@ -25,7 +25,7 @@ export function guardRedirect(session: Session, area: "app" | "onboarding", path
     case "anonymous":
       return session.reason === "logout" ? loginUrl() : loginUrl(pathname);
     case "authenticated": {
-      const onboarded = session.onboardingStatus === "completed";
+      const onboarded = session.onboarded;
       if (area === "app" && !onboarded) return "/onboarding";
       if (area === "onboarding" && onboarded) return "/chat";
       return null;

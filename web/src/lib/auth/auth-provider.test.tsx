@@ -15,7 +15,7 @@ function Probe() {
     <div>
       <p data-testid="status">
         {session.status}
-        {session.status === "authenticated" && ` ${session.user.first_name} ${session.onboardingStatus}`}
+        {session.status === "authenticated" && ` ${session.user.first_name} ${session.onboarded}`}
         {session.status === "anonymous" && ` ${session.reason}`}
       </p>
       <button onClick={() => logout()}>logout</button>
@@ -33,7 +33,7 @@ describe("AuthProvider", () => {
     renderWithProviders(<Probe />);
 
     expect(status()).toHaveTextContent("loading");
-    await waitFor(() => expect(status()).toHaveTextContent("authenticated Ada completed"));
+    await waitFor(() => expect(status()).toHaveTextContent("authenticated Ada true"));
     expect(getAccessToken()).toBe("fresh-token");
   });
 
@@ -60,7 +60,7 @@ describe("AuthProvider", () => {
       onlineManager.setOnline(true); // the browser's "online" event
     });
 
-    await waitFor(() => expect(status()).toHaveTextContent("authenticated Ada completed"));
+    await waitFor(() => expect(status()).toHaveTextContent("authenticated Ada true"));
   });
 
   it("treats a 5xx from /refresh as unreachable, not signed out", async () => {

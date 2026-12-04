@@ -114,6 +114,21 @@ export function useDisconnectNotion() {
   });
 }
 
+/**
+ * "I'll finish this later": enters the app while goal synthesis keeps running in the background.
+ * Sets the completed-at gate on the server but leaves `onboarding_status` alone, so a run that
+ * finishes afterward still lands its suggestions for review in Settings.
+ */
+export function useProceedOnboarding() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => unwrap(await api.POST("/api/v1/onboarding/proceed")),
+    networkMode: "always",
+    meta: { inlineError: true },
+    onSuccess: (status) => queryClient.setQueryData(queryKeys.onboardingStatus, status),
+  });
+}
+
 /** "Try again" after a failed inbox read. */
 export function useRetryOnboarding() {
   const queryClient = useQueryClient();
@@ -134,6 +149,11 @@ export function useSubmitOnboardingGoals() {
     mutationFn: async (body: OnboardingGoalsBody) => unwrap(await api.POST("/api/v1/onboarding/goals", { body })),
     networkMode: "always",
     meta: { inlineError: true },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.goals.all }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.goals.all });
+      // Completing flips onboarding_status to "completed" — refetch so the Settings
+      // goal-synthesis section hides itself.
+      queryClient.invalidateQueries({ queryKey: queryKeys.onboardingStatus });
+    },
   });
 }

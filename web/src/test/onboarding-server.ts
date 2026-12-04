@@ -101,6 +101,11 @@ export function serveOnboarding({
       setStatus("pending");
       return HttpResponse.json(onboardingDb.status, { status: 202 });
     }),
+    http.post(`${API}/onboarding/proceed`, () => {
+      record("POST /onboarding/proceed", null);
+      // Enters the app without touching the synthesis status.
+      return HttpResponse.json({ ...onboardingDb.status, onboarding_completed_at: "2026-11-30T09:00:00Z" });
+    }),
     http.post(`${API}/onboarding/goals`, async ({ request }) => {
       record("POST /onboarding/goals", await request.json());
       setStatus("completed");

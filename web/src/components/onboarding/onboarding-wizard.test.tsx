@@ -268,15 +268,17 @@ describe("Onboarding wizard — goals step", () => {
     await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith("/chat"));
   });
 
-  it("can be skipped while the inbox is still being read", async () => {
+  it("can enter the app while the inbox is still being read, leaving synthesis running", async () => {
     const user = useFastClock();
     serveOnboarding({ integrations: googleConnected(), status: "pending" });
     openWizard("step=goals");
 
-    await user.click(await screen.findByRole("button", { name: "Skip for now — I'll add goals later" }));
+    await user.click(await screen.findByRole("button", { name: "I'll finish this later" }));
 
     expect(await screen.findByText("You're set.")).toBeInTheDocument();
-    expect(sent("POST /onboarding/goals")).toEqual([{ checked_suggestions: [], additional_goals: [] }]);
+    // Enters via /proceed — synthesis keeps running, nothing is confirmed.
+    expect(sent("POST /onboarding/proceed")).toEqual([null]);
+    expect(sent("POST /onboarding/goals")).toEqual([]);
     await advance(FINISH_MOMENT_MS);
     await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith("/chat"));
   });

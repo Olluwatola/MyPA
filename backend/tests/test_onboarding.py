@@ -3,6 +3,7 @@ shared trigger (used by both the OAuth callback and the resume endpoint), status
 (a raw pass-through of `get_current_user`'s dict), and goal-suggestion submission (source
 mapping per list, the `ready`-only gate, and the zero-items case)."""
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -11,6 +12,7 @@ from uuid6 import uuid7
 from src.app.api.v1.onboarding import (
     OnboardingGoalsSubmitRequest,
     get_onboarding_status,
+    proceed_onboarding,
     run_onboarding,
     submit_onboarding_goals,
 )
@@ -74,6 +76,39 @@ class TestRunOnboarding:
                 await run_onboarding(current_user=current_user_dict, db=mock_db)
 
         mock_trigger.assert_not_called()
+
+
+class TestProceedOnboarding:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("onboarding_status", ["pending", "ready", "not_started"])
+    async def test_sets_completed_at_without_touching_status(self, mock_db, current_user_dict, onboarding_status):
+        """Lets the user into the app while leaving the synthesis lifecycle alone, so a run
+        that finishes afterward still lands (its writes are gated on `pending`)."""
+        current_user_dict["onboarding_status"] = onboarding_status
+        current_user_dict["onboarding_completed_at"] = None
+
+        with patch(f"{ROUTE_MODULE}.crud_users") as mock_users_crud:
+            mock_users_crud.update = AsyncMock()
+            result = await proceed_onboarding(current_user=current_user_dict, db=mock_db)
+
+        update_object = mock_users_crud.update.call_args.kwargs["object"]
+        assert set(update_object) == {"onboarding_completed_at"}
+        assert update_object["onboarding_completed_at"] is not None
+        assert result["onboarding_status"] == onboarding_status
+        assert result["onboarding_completed_at"] is not None
+
+    @pytest.mark.asyncio
+    async def test_idempotent_preserves_existing_completed_at(self, mock_db, current_user_dict):
+        already = datetime(2026, 12, 1, tzinfo=UTC)
+        current_user_dict["onboarding_status"] = "pending"
+        current_user_dict["onboarding_completed_at"] = already
+
+        with patch(f"{ROUTE_MODULE}.crud_users") as mock_users_crud:
+            mock_users_crud.update = AsyncMock()
+            result = await proceed_onboarding(current_user=current_user_dict, db=mock_db)
+
+        mock_users_crud.update.assert_not_called()
+        assert result["onboarding_completed_at"] == already
 
 
 class TestSubmitOnboardingGoals:
@@ -152,6 +187,27 @@ class TestSubmitOnboardingGoals:
         assert update_object["onboarding_completed_at"] is not None
         mock_db.commit.assert_called_once()
         mock_db.rollback.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_preserves_completed_at_set_by_proceed(self, mock_db, current_user_dict):
+        """Confirming from Settings after the user already entered via /proceed keeps the
+        original "entered app" time rather than overwriting it with now."""
+        already = datetime(2026, 12, 1, tzinfo=UTC)
+        current_user_dict["onboarding_status"] = "ready"
+        current_user_dict["onboarding_completed_at"] = already
+        payload = OnboardingGoalsSubmitRequest()
+
+        with (
+            patch(f"{ROUTE_MODULE}.crud_goals"),
+            patch(f"{ROUTE_MODULE}.crud_users") as mock_users_crud,
+            patch(f"{ROUTE_MODULE}.resolve_checked_suggestions", new=AsyncMock(return_value=[])),
+        ):
+            mock_users_crud.update = AsyncMock()
+            await submit_onboarding_goals(payload=payload, current_user=current_user_dict, db=mock_db)
+
+        update_object = mock_users_crud.update.call_args.kwargs["object"]
+        assert update_object["onboarding_status"] == "completed"
+        assert update_object["onboarding_completed_at"] == already
 
     @pytest.mark.asyncio
     async def test_zero_items_is_valid_and_still_completes(self, mock_db, current_user_dict):
