@@ -139,6 +139,12 @@ The parts that make this an *agent*, not a wrapper over a chat endpoint.
   deployable and restartable from day one. Real-time is one-way SSE
   (server→client), with replies over normal REST POST.
 
+> **Design blog.** Several of the decisions above are written up at length in
+> [`design-blog/`](design-blog/) — each topic as a portfolio narrative plus a technical
+> deep-dive (the Notion 3-stage gate, the four AI audit services, the one permission
+> principle, grounded references as anti-hallucination, and more). See its
+> [README](design-blog/README.md) for the full topic list.
+
 ---
 
 ## Architecture
