@@ -20,7 +20,7 @@ from fastapi.responses import StreamingResponse
 
 from ...core.db.database import local_session
 from ...core.exceptions.http_exceptions import UnauthorizedException
-from ...core.realtime.stream import encode_event, stream_channel
+from ...core.realtime.stream import encode_agent_step, encode_event, stream_channel
 from ...core.security import TokenType, verify_token
 from ...core.utils import cache
 from ...crud.crud_messages import crud_messages
@@ -103,7 +103,9 @@ async def _event_stream(request: Request, user_id: uuid_pkg.UUID, after_seq: int
             data = message["data"]
             if isinstance(data, bytes):
                 data = data.decode()
-            yield encode_event(json.loads(data))
+            payload = json.loads(data)
+            # Ephemeral action-trace steps (no seq, never replayed) vs. persisted message rows.
+            yield encode_agent_step(payload) if payload.get("kind") == "agent_step" else encode_event(payload)
     finally:
         await pubsub.unsubscribe(stream_channel(user_id))
         await pubsub.aclose()  # type: ignore[attr-defined]

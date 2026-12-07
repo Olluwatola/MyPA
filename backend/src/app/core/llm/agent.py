@@ -30,6 +30,11 @@ logger = logging.getLogger(__name__)
 
 ToolHandler = Callable[[AsyncSession, uuid_pkg.UUID, dict], Awaitable[str]]
 
+# Fired once per tool the loop is about to run, with the tool NAME only (never its arguments) — the
+# action-trace "train of thought" shown in-app. Provider-agnostic: it lives in the loop, above the
+# provider layer, so it covers every provider identically. Best-effort; raising is the caller's risk.
+StepCallback = Callable[[str], Awaitable[None]]
+
 DEFAULT_MAX_STEPS = 6
 
 # Option caps for the ask_user interrupt (Feature 1.11), enforced here where the suspension is
@@ -96,6 +101,7 @@ async def run_agent(
     tier: LlmTier = "medium",
     max_steps: int = DEFAULT_MAX_STEPS,
     grants: frozenset[str] = frozenset(),
+    on_step: StepCallback | None = None,
 ) -> AgentResult | AgentSuspended:
     """Drives the model with `tools` until it answers in plain text (`AgentResult`) or hits a
     write it may not run unattended (`AgentSuspended`). Each tool call runs its handler (scoped
@@ -104,7 +110,7 @@ async def run_agent(
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     return await _drive(
         db, user_id, list(messages), tools, grants, tier, step=1, pending=[], made=[], outcomes=[], failures=[],
-        max_steps=max_steps,
+        max_steps=max_steps, on_step=on_step,
     )
 
 
@@ -117,6 +123,7 @@ async def resume_agent(
     *,
     decision: str | None = None,
     answer: str | list[str] | None = None,
+    on_step: StepCallback | None = None,
 ) -> AgentResult | AgentSuspended:
     """Continue a suspended run after the user acts on the paused tool call.
 
@@ -151,7 +158,7 @@ async def resume_agent(
 
     return await _drive(
         db, user_id, work, tools, grants, state["tier"], step=state["step"], pending=pending, made=made,
-        outcomes=outcomes, failures=failures, max_steps=state["max_steps"],
+        outcomes=outcomes, failures=failures, max_steps=state["max_steps"], on_step=on_step,
     )
 
 
@@ -168,6 +175,7 @@ async def _drive(
     outcomes: list[tuple[str, bool]],
     failures: list[str],
     max_steps: int,
+    on_step: StepCallback | None = None,
 ) -> AgentResult | AgentSuspended:
     assert service.llm_service is not None
     registry = {t.definition.name: t for t in tools}
@@ -190,6 +198,8 @@ async def _drive(
                 )
             pending.pop(0)
             made.append((call.name, call.arguments))
+            if on_step is not None:
+                await on_step(call.name)
             observation, ok = await _run_tool(db, user_id, registry, call.name, call.arguments)
             outcomes.append((call.name, ok))
             if tool is not None and tool.writes and not ok:

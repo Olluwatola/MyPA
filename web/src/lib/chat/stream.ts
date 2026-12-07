@@ -13,12 +13,15 @@ export const RECONNECT_BANNER_DELAY_MS = 3000;
 const CLOSED = 2; // EventSource.CLOSED
 
 export type StreamEvent = { data: string; lastEventId?: string };
+/** An ephemeral action-trace step (backend `encode_agent_step`): never persisted, never replayed. */
+export type AgentStep = { kind: "agent_step"; conversation_id: string; step: number; text: string };
 export interface EventSourceLike {
   close(): void;
   readyState: number;
   onopen: (() => void) | null;
   onmessage: ((event: StreamEvent) => void) | null;
   onerror: (() => void) | null;
+  addEventListener?: (type: string, listener: (event: StreamEvent) => void) => void;
 }
 export type EventSourceFactory = (url: string) => EventSourceLike;
 
@@ -44,6 +47,9 @@ export function useChatStream({
   const queryClient = useQueryClient();
   const [reconnecting, setReconnecting] = useState(false);
   const [liveIds, setLiveIds] = useState<Set<string>>(() => new Set());
+  // Live action-trace lines per conversation (the "thinking" steps), appended as agent_step events
+  // arrive and dropped when that conversation's reply lands.
+  const [thinkingSteps, setThinkingSteps] = useState<Map<string, string[]>>(() => new Map());
   const lastEventId = useRef<string | null>(null);
 
   useEffect(() => {
@@ -78,7 +84,25 @@ export function useChatStream({
         if (message.role === "assistant") {
           setLiveIds((previous) => new Set(previous).add(message.id));
         }
+        // The reply (or any non-user turn) for this conversation landed — clear its thinking trace.
+        if (message.role !== "user") {
+          setThinkingSteps((previous) => {
+            if (!previous.has(message.conversation_id)) return previous;
+            const next = new Map(previous);
+            next.delete(message.conversation_id);
+            return next;
+          });
+        }
       };
+      // Ephemeral action-trace steps arrive as a named event (no Last-Event-ID), not via onmessage.
+      source.addEventListener?.("agent_step", (event) => {
+        const { conversation_id, text } = JSON.parse(event.data) as AgentStep;
+        setThinkingSteps((previous) => {
+          const next = new Map(previous);
+          next.set(conversation_id, [...(previous.get(conversation_id) ?? []), text]);
+          return next;
+        });
+      });
       source.onerror = () => {
         armBanner();
         // Closed for good (e.g. an expired token's 401): refresh and reopen with a fresh token.
@@ -107,5 +131,5 @@ export function useChatStream({
     };
   }, [enabled, eventSourceFactory, queryClient]);
 
-  return { reconnecting, liveIds };
+  return { reconnecting, liveIds, thinkingSteps };
 }

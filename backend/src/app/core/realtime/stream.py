@@ -21,6 +21,29 @@ logger = logging.getLogger(__name__)
 
 STREAM_CHANNEL_PREFIX = "mypa:stream"
 
+# Tool name -> the human phrase shown in the in-app action trace (the "thinking" indicator). Privacy:
+# derived from the tool NAME only, never its arguments or observation, so no user content leaks onto
+# the stream. An unmapped tool falls back to a generic phrase.
+AGENT_STEP_PHRASES = {
+    "search_tasks": "Checking your tasks",
+    "list_goals": "Reviewing your goals",
+    "search_memory": "Searching what I remember",
+    "read_calendar": "Checking your calendar",
+    "simulate_schedule": "Checking for conflicts",
+    "create_task": "Adding a task",
+    "complete_task": "Completing a task",
+    "create_goal": "Adding a goal",
+    "update_goal_status": "Updating a goal",
+    "link_task_to_goal": "Linking a task to a goal",
+    "ask_user": "Asking you something",
+    "read_notion_clarification": "Reading the Notion block",
+    "link_notion_block_to_goal": "Filing the Notion block",
+}
+
+
+def agent_step_phrase(tool_name: str) -> str:
+    return AGENT_STEP_PHRASES.get(tool_name, "Working on it")
+
 
 def stream_channel(user_id: uuid_pkg.UUID) -> str:
     """The per-user pub/sub channel. One per user — the browser opens a single `EventSource`."""
@@ -32,6 +55,31 @@ def encode_event(message_row: dict[str, Any]) -> str:
     cursor `GET /feed` pages by), so the browser echoes it back as `Last-Event-ID` and the client
     dedupes replay against live by `seq`."""
     return f"id: {message_row['seq']}\ndata: {json.dumps(jsonable_encoder(message_row))}\n\n"
+
+
+def encode_agent_step(payload: dict[str, Any]) -> str:
+    """An ephemeral action-trace step as a NAMED SSE event with NO `id:` line — so it never advances
+    the client's `Last-Event-ID` and is never replayed from the DB (it isn't a persisted row). The
+    browser routes it via `addEventListener('agent_step')`, separate from the `onmessage` message path."""
+    return f"event: agent_step\ndata: {json.dumps(jsonable_encoder(payload))}\n\n"
+
+
+async def publish_agent_step(
+    redis: Redis, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID, tool_name: str, step: int
+) -> None:
+    """Publish one ephemeral action-trace step (the tool the agent is about to run) to the user's live
+    stream. Carries a mapped human phrase, never the tool's arguments. Purely best-effort and never
+    persisted — a drop just means one fewer 'thinking' line — so any failure is swallowed."""
+    payload = {
+        "kind": "agent_step",
+        "conversation_id": str(conversation_id),
+        "step": step,
+        "text": agent_step_phrase(tool_name),
+    }
+    try:
+        await redis.publish(stream_channel(user_id), json.dumps(payload))
+    except Exception:
+        logger.debug(f"agent_step publish dropped for user {user_id} (ephemeral, no replay).")
 
 
 async def publish_message(redis: Redis, user_id: uuid_pkg.UUID, message_row: dict[str, Any]) -> None:

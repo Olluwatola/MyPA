@@ -19,6 +19,8 @@ const ESTIMATED_ROW_PX = 72;
 type ChatFeedProps = {
   conversationId: string;
   liveIds: Set<string>;
+  /** Live action-trace lines for this conversation while the agent runs (the "thinking" steps). */
+  steps?: string[];
   /** A message typed before this (brand-new) thread existed, to post once it mounts. */
   initialMessage?: string | null;
   onInitialSent?: () => void;
@@ -32,14 +34,37 @@ type ChatFeedProps = {
  * prepend and stays glued to the newest row as heights are measured; `scrollEndThreshold` is the
  * "near the bottom" window for sticking and the jump pill (design-system §7.1).
  */
-export function ChatFeed({ conversationId, liveIds, initialMessage, onInitialSent }: ChatFeedProps) {
+export function ChatFeed({ conversationId, liveIds, steps = [], initialMessage, onInitialSent }: ChatFeedProps) {
   const timeZone = useTimeZone();
   const query = useConversationMessages(conversationId);
   const send = useSendMessage(conversationId);
   const messages = messagesOf(query.data);
 
-  const sendMessage = (content: string) =>
+  // The assistant reply runs as a background job (often ~15s, sometimes much longer), so between
+  // sending and the reply landing over SSE there's nothing on screen. Show a "thinking" indicator
+  // for that gap: set on send, cleared when a non-user turn arrives (the reply) or the send fails.
+  const [awaitingReply, setAwaitingReply] = useState(false);
+
+  const sendMessage = (content: string) => {
     send.mutate({ content, tempId: `${PENDING_ID_PREFIX}${crypto.randomUUID()}` });
+    setAwaitingReply(true);
+  };
+
+  const lastMessage = messages[messages.length - 1];
+  const lastFailed = lastMessage?.pending === "failed";
+  useEffect(() => {
+    if (!lastMessage) return;
+    // The reply (assistant/interrupt/briefing turn) landed, or the user's send failed — stop waiting.
+    if (lastMessage.role !== "user" || lastFailed) setAwaitingReply(false);
+  }, [lastMessage, lastFailed]);
+
+  // Safety net: never spin forever if the reply job dies silently — clear at the backend read-timeout
+  // ceiling (240s). shortcut: a real failure signal over SSE would be better than a timer.
+  useEffect(() => {
+    if (!awaitingReply) return;
+    const timer = setTimeout(() => setAwaitingReply(false), 240_000);
+    return () => clearTimeout(timer);
+  }, [awaitingReply]);
 
   // Post the pre-thread first message exactly once, when the new conversation mounts.
   const initialSent = useRef(false);
@@ -110,7 +135,10 @@ export function ChatFeed({ conversationId, liveIds, initialMessage, onInitialSen
   const retry = (message: Message) => send.mutate({ content: message.content, tempId: message.id });
 
   return (
-    <div className="relative flex h-full flex-col">
+    // min-h-0 flex-1 (not h-full): fill the space left in the thread column after the mobile
+    // back-button and system-notice, so the composer stays above the fixed bottom nav instead of
+    // overflowing behind it. h-full ignored those siblings and pushed the composer off-screen.
+    <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scrollRef} onScroll={onScroll} className="relative flex-1 overflow-y-auto">
         {/* Older-page spinner, overlaid so it doesn't shift the virtual coordinate space. */}
         {query.isFetchingNextPage && (
@@ -171,8 +199,52 @@ export function ChatFeed({ conversationId, liveIds, initialMessage, onInitialSen
             New message
           </button>
         )}
+        {awaitingReply && <ThinkingIndicator steps={steps} />}
         <Composer onSend={sendMessage} />
       </div>
+    </div>
+  );
+}
+
+/**
+ * The "MyPA is thinking" indicator shown while the reply job runs. With no action-trace steps yet
+ * (plain chat, or the first model turn) it's a three-dot typing bubble; once steps arrive over SSE
+ * it becomes the live trace — earlier actions settled, the latest one still working.
+ */
+function ThinkingIndicator({ steps }: { steps: string[] }) {
+  if (steps.length === 0) {
+    return (
+      <div
+        role="status"
+        aria-label="MyPA is thinking"
+        className="mb-2 flex w-fit items-center gap-1.5 rounded-lg rounded-bl-sm bg-muted px-3.5 py-3"
+      >
+        <span className="size-1.5 rounded-full bg-ink-3 motion-safe:animate-bounce [animation-delay:-0.3s]" />
+        <span className="size-1.5 rounded-full bg-ink-3 motion-safe:animate-bounce [animation-delay:-0.15s]" />
+        <span className="size-1.5 rounded-full bg-ink-3 motion-safe:animate-bounce" />
+      </div>
+    );
+  }
+  return (
+    <div
+      role="status"
+      aria-label="MyPA is thinking"
+      aria-live="polite"
+      className="mb-2 flex w-fit flex-col gap-1.5 rounded-lg rounded-bl-sm bg-muted px-3.5 py-3"
+    >
+      {steps.map((text, i) => {
+        const current = i === steps.length - 1;
+        return (
+          <div key={i} className="flex items-center gap-2 text-sm">
+            {current ? (
+              <span className="size-1.5 shrink-0 rounded-full bg-ink-3 motion-safe:animate-bounce" />
+            ) : (
+              <span className="size-1.5 shrink-0 rounded-full bg-ink-3/40" />
+            )}
+            <span className={current ? "text-ink-2" : "text-ink-3"}>{text}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }

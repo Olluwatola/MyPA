@@ -19,7 +19,7 @@ from ..llm.chat import generate_chat_reply
 from ..llm.conversation import ConversationReply
 from ..llm.service import BudgetExceededError
 from ..logger import logging
-from ..realtime.stream import publish_message
+from ..realtime.stream import publish_agent_step, publish_message
 from ..utils import cache
 
 logger = logging.getLogger(__name__)
@@ -61,8 +61,19 @@ async def run_chat_reply(ctx: dict[str, Any], user_id: str, conversation_id: str
             logger.warning(f"Chat reply for unknown user {user_id}; dropping.")
             return
 
+        # Live action-trace: publish one ephemeral "thinking" step per tool the agent runs. Best-effort
+        # (never persisted, never replayed), so it never affects the reply the user actually gets.
+        step = 0
+
+        async def on_step(tool_name: str) -> None:
+            nonlocal step
+            if cache.client is None:
+                return
+            step += 1
+            await publish_agent_step(cache.client, user_uuid, conversation_uuid, tool_name, step)
+
         try:
-            reply = await generate_chat_reply(db, user_uuid, conversation_uuid)
+            reply = await generate_chat_reply(db, user_uuid, conversation_uuid, on_step=on_step)
         except BudgetExceededError:
             logger.info(f"User {user_id} hit the daily token cap; sending the fixed limit reply.")
             reply = ConversationReply(text=DAILY_LIMIT_REPLY)

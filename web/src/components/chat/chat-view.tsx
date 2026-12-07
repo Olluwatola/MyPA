@@ -38,7 +38,7 @@ export function ChatView() {
   const navigate = useSearchNavigate();
   const urlId = useSearchParams().get("c");
   const createConversation = useCreateConversation();
-  const { reconnecting, liveIds } = useChatStream({ enabled: true });
+  const { reconnecting, liveIds, thinkingSteps } = useChatStream({ enabled: true });
   // A first message typed with no conversation yet: held until the fresh thread mounts, then sent.
   const [firstMessage, setFirstMessage] = useState<string | null>(null);
 
@@ -92,6 +92,7 @@ export function ChatView() {
         key={activeId}
         conversationId={activeId}
         liveIds={liveIds}
+        steps={thinkingSteps.get(activeId) ?? []}
         initialMessage={firstMessage}
         onInitialSent={() => setFirstMessage(null)}
       />

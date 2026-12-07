@@ -32,7 +32,7 @@ from ..config import settings
 from ..goals.context import format_goals_for_chat, load_open_goals
 from ..notion.clarification import get_oldest_pending_clarification
 from . import service
-from .agent import DEFAULT_MAX_STEPS, AgentResult, AgentSuspended, run_agent
+from .agent import DEFAULT_MAX_STEPS, AgentResult, AgentSuspended, StepCallback, run_agent
 from .agent_notion_tools import CLARIFICATION_TOOLS
 from .agent_tools import AGENT_TOOLS
 from .context import assemble_history, format_preamble, load_preferences
@@ -143,18 +143,21 @@ async def plan_steps(context_messages: list[LlmMessage], user_id: uuid_pkg.UUID)
 
 
 async def generate_chat_reply(
-    db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID
+    db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID, *, on_step: StepCallback | None = None
 ) -> ConversationReply:
     """The chat entry point. Returns the same `ConversationReply` shape as the one-shot reply, so
     the Telegram caller's typed-pick handling is unchanged; the agent branch never sets a pick. A
-    `clarification` conversation (fold #6) always runs the agent with the Notion tools."""
+    `clarification` conversation (fold #6) always runs the agent with the Notion tools.
+
+    `on_step` (the in-app SSE job passes it; Telegram leaves it None) fires per tool the agent runs,
+    for the live action-trace indicator."""
     conversation = await crud_conversations.get(
         db=db, id=conversation_id, user_id=user_id, schema_to_select=ConversationRead
     )
     assert conversation is not None, "conversation vanished between the user turn and the reply"
 
     if conversation["kind"] == "clarification":
-        outcome = await _run_clarification_reply(db, user_id, conversation)
+        outcome = await _run_clarification_reply(db, user_id, conversation, on_step=on_step)
         return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=None)
 
     user = await crud_users.get(db=db, id=user_id)
@@ -167,7 +170,9 @@ async def generate_chat_reply(
         return await generate_conversation_reply(db, user_id, conversation_id)
 
     assert latest is not None  # route is 'simple' whenever latest is None, so the agent path has text
-    outcome = await _run_agent_reply(db, user_id, conversation_id, user, briefing, latest, plan=route == "plan")
+    outcome = await _run_agent_reply(
+        db, user_id, conversation_id, user, briefing, latest, plan=route == "plan", on_step=on_step
+    )
     return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=briefing)
 
 
@@ -305,7 +310,7 @@ async def _latest_user_text(
 
 
 async def _run_clarification_reply(
-    db: AsyncSession, user_id: uuid_pkg.UUID, conversation: dict[str, Any]
+    db: AsyncSession, user_id: uuid_pkg.UUID, conversation: dict[str, Any], *, on_step: StepCallback | None = None
 ) -> AgentResult | AgentSuspended:
     """A turn in a Notion clarification conversation (fold #6): the agent runs with the Notion
     clarification tools on top of the normal set, seeded with which block it's resolving and the
@@ -331,7 +336,9 @@ async def _run_clarification_reply(
     messages += [LlmMessage(role=t["role"], content=t["content"]) for t in history.tail]
 
     grants = await load_tool_grants(db, user_id)
-    return await run_agent(db, user_id, messages, AGENT_TOOLS + CLARIFICATION_TOOLS, tier="medium", grants=grants)
+    return await run_agent(
+        db, user_id, messages, AGENT_TOOLS + CLARIFICATION_TOOLS, tier="medium", grants=grants, on_step=on_step
+    )
 
 
 async def _run_agent_reply(
@@ -342,6 +349,7 @@ async def _run_agent_reply(
     briefing: dict[str, Any] | None,
     latest: str,
     plan: bool = False,
+    on_step: StepCallback | None = None,
 ) -> AgentResult | AgentSuspended:
     """Build the agent's initial messages from the context pipeline (slice 3) plus the reused
     memory/goals/briefing context, then run the ReAct loop with the read + write tools. Returns
@@ -391,4 +399,6 @@ async def _run_agent_reply(
             max_steps = settings.CHAT_PLAN_MAX_STEPS
 
     grants = await load_tool_grants(db, user_id)
-    return await run_agent(db, user_id, messages, AGENT_TOOLS, tier="medium", grants=grants, max_steps=max_steps)
+    return await run_agent(
+        db, user_id, messages, AGENT_TOOLS, tier="medium", grants=grants, max_steps=max_steps, on_step=on_step
+    )

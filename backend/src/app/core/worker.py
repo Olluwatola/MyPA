@@ -107,7 +107,11 @@ class WorkerSettings:
         func(process_telegram_command, max_tries=3),
         # Single-attempt, like process_telegram_message after its lock: a failed in-app reply
         # propagates uncaught rather than risk a duplicate assistant row / duplicate SSE push.
-        func(run_chat_reply, max_tries=1),
+        # timeout=600 (not ARQ's 300s default): the agent makes several sequential model calls
+        # (classify + the ReAct turns), each capped at the provider read timeout (240s), so a
+        # slow run — e.g. the ~140s Gemini turns of N-68 stacked — blows past 300s and ARQ kills
+        # the job with TimeoutError before it can write/publish the reply. 600s fits the agent route.
+        func(run_chat_reply, max_tries=1, timeout=600),
         # Chunked, potentially many parallel LLM calls per page — a generous timeout
         # relative to the other Notion jobs (see core/notion/initial_extraction.py).
         func(run_notion_initial_extraction, max_tries=3, timeout=1800),
