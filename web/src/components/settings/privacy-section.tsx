@@ -157,7 +157,7 @@ export function PrivacySection() {
   }
 
   return (
-    <SettingsSection id="privacy" title="Privacy" description="What MyPA has learned and stored about you.">
+    <SettingsSection id="privacy" title="Memory" description="What MyPA has learned and stored about you.">
       {body}
     </SettingsSection>
   );

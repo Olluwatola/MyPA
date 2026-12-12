@@ -77,7 +77,7 @@ export function NotificationsSection() {
             className="flex items-start gap-2 rounded-md bg-warning-soft px-3 py-2 text-sm text-warning"
           >
             <TriangleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
-            <span>Telegram isn&apos;t receiving messages. Reconnect it under Integrations above.</span>
+            <span>Telegram isn&apos;t receiving messages. Reconnect it in Connections.</span>
           </p>
         )}
         <div className="flex flex-col">
@@ -94,7 +94,7 @@ export function NotificationsSection() {
         </div>
         <p className="text-sm text-ink-2">
           {unlinked
-            ? "Connect Telegram under Integrations above to turn these on. In-app notifications are always on."
+            ? "Connect Telegram in Connections to turn these on. In-app notifications are always on."
             : "In-app notifications are always on."}
         </p>
       </div>

@@ -46,13 +46,13 @@ describe("NotificationsSection", () => {
 
     expect(await screen.findByRole("switch", { name: "Morning briefing" })).toBeDisabled();
     expect(screen.getByRole("switch", { name: "Free-time suggestions" })).toBeDisabled();
-    expect(screen.getByText(/Connect Telegram under Integrations above to turn these on/)).toBeInTheDocument();
+    expect(screen.getByText(/Connect Telegram in Connections to turn these on/)).toBeInTheDocument();
   });
 
   it("warns when the Telegram channel is unhealthy", async () => {
     serve({ telegram_linked: true, telegram_health: { healthy: false, consecutive_failures: 5, last_failure_at: null } });
     renderWithProviders(<NotificationsSection />);
 
-    expect(await screen.findByText(/Telegram isn't receiving messages\. Reconnect it under Integrations above\./)).toBeInTheDocument();
+    expect(await screen.findByText(/Telegram isn't receiving messages\. Reconnect it in Connections\./)).toBeInTheDocument();
   });
 });

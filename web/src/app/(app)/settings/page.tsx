@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: "Settings · MyPA" };
 function SettingsSkeleton() {
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-8 px-4 py-4 md:py-8">
-      <SettingsSection id="integrations" title="Integrations">
+      <SettingsSection id="integrations" title="Connections">
         <SettingsRowsSkeleton rows={4} />
       </SettingsSection>
     </div>

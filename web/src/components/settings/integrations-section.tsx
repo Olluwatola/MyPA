@@ -253,7 +253,7 @@ export function IntegrationsSection() {
   }
 
   return (
-    <SettingsSection id="integrations" title="Integrations" description="Connect the accounts MyPA watches for you.">
+    <SettingsSection id="integrations" title="Connections" description="Connect the accounts MyPA watches for you.">
       {body}
     </SettingsSection>
   );
