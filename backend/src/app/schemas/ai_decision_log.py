@@ -12,6 +12,7 @@ class AiDecisionLogCreateInternal(BaseModel):
     steps: int
     verified: bool
     tools: list[dict[str, Any]]
+    route: str | None = None
 
 
 class AiDecisionLogUpdate(BaseModel):
@@ -30,4 +31,5 @@ class AiDecisionLogRead(BaseModel):
     steps: int
     verified: bool
     tools: list[dict[str, Any]]
+    route: str | None
     created_at: datetime

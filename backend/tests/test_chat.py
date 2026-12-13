@@ -1,6 +1,6 @@
 """Unit tests for core/llm/chat.py: the intake router sends simple turns to the one-shot
-reply and complex turns to the agent, a briefing awaiting a pick always takes the one-shot
-path, and the agent branch assembles context + runs the ReAct loop with the read tools."""
+reply and complex turns to the agent, a briefing awaiting a pick still runs intake (with a
+pick hint), and the agent branch assembles context + runs the ReAct loop with the read tools."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -31,6 +31,18 @@ class TestClassifyIntake:
 
         assert route == "agent"
         assert run.call_args.kwargs["tier"] == "low"
+        assert all(m.content != chat.INTAKE_BRIEFING_HINT for m in run.call_args.kwargs["messages"])
+
+    @pytest.mark.asyncio
+    async def test_adds_the_briefing_hint_when_a_pick_is_waiting(self):
+        with (
+            patch(f"{MODULE}.service.llm_service", MagicMock()),
+            patch(
+                f"{MODULE}.run_with_validation_retry", new=AsyncMock(return_value=IntakeRoute(route="simple"))
+            ) as run,
+        ):
+            await classify_intake("1", uuid4(), briefing_waiting=True)
+        assert any(m.content == chat.INTAKE_BRIEFING_HINT for m in run.call_args.kwargs["messages"])
 
     @pytest.mark.asyncio
     async def test_returns_the_plan_route(self):
@@ -71,15 +83,28 @@ class TestGenerateChatReplyRouting:
         )
 
     @pytest.mark.asyncio
-    async def test_awaiting_pick_forces_the_one_shot_path(self, mock_db):
-        p = self._patches(briefing=AWAITING, route="agent")
-        with p[0], p[1], p[2], p[3] as classify, p[4] as oneshot, p[5] as agent, p[6], p[7]:
+    async def test_awaiting_pick_still_runs_intake_with_the_hint(self, mock_db):
+        p = self._patches(briefing=AWAITING, route="simple")
+        with p[0], p[1], p[2], p[3] as classify, p[4] as oneshot, p[5] as agent, p[6] as record, p[7]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
-        assert result.text == "oneshot"
-        classify.assert_not_awaited()
+        assert result.text == "oneshot"  # a plain pick goes to the one-shot path, which resolves it
+        assert classify.await_args.kwargs["briefing_waiting"] is True
         agent.assert_not_awaited()
         oneshot.assert_awaited_once()
+        assert record.await_args.kwargs["route"] == "simple"
+        assert record.await_args.args[3].steps == 0
+
+    @pytest.mark.asyncio
+    async def test_a_non_pick_during_an_awaiting_briefing_reaches_the_agent(self, mock_db):
+        p = self._patches(briefing=AWAITING, route="agent")
+        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent, p[6] as record, p[7]:
+            result = await generate_chat_reply(mock_db, uuid4(), uuid4())
+
+        assert result.text == "agent answer"
+        agent.assert_awaited_once()
+        oneshot.assert_not_awaited()
+        assert record.await_args.kwargs["route"] == "agent"
 
     @pytest.mark.asyncio
     async def test_simple_route_uses_the_one_shot_path(self, mock_db):
@@ -241,6 +266,13 @@ class TestRecordAgentDecision:
         assert obj.prompt_version == chat.AGENT_PROMPT_VERSION
         assert obj.steps == 3 and obj.verified is True
         assert obj.tools == [{"tool": "search_tasks", "ok": True}, {"tool": "create_task", "ok": False}]
+        assert obj.route is None
+
+    @pytest.mark.asyncio
+    async def test_records_the_route(self, mock_db):
+        with patch(f"{MODULE}.crud_ai_decision_logs.create", new=AsyncMock()) as create:
+            await chat.record_agent_decision(mock_db, uuid4(), uuid4(), AgentResult(text="x", steps=0), route="plan")
+        assert create.call_args.kwargs["object"].route == "plan"
 
 
 class TestClarificationConversation:

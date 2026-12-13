@@ -33,3 +33,5 @@ class AiDecisionLog(Base, UUIDMixin, TimestampMixin):
     verified: Mapped[bool] = mapped_column(Boolean)
     # [{"tool": "search_tasks", "ok": true}, ...] — tool names + outcomes in call order, no args.
     tools: Mapped[list] = mapped_column(JSONB, default_factory=list)
+    # Intake route for chat replies (1.17): simple / agent / plan. None for non-chat engines and resumed runs.
+    route: Mapped[str | None] = mapped_column(String(10), nullable=True, default=None)

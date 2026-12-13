@@ -5,8 +5,8 @@ with a larger budget). Channel-agnostic, same as the reply it wraps — `process
 calls this instead of `generate_conversation_reply` directly.
 
 The agent runs the read + write tools (writes confirm-gated, slice 5) and verifies write claims
-before replying (slice 6). A briefing awaiting a pick always takes the one-shot path, which owns
-the typed-pick detection.
+before replying (slice 6). While a briefing awaits a pick, intake still runs (Feature 1.17) with a
+hint that a plain pick is 'simple' — the one-shot path owns the typed-pick detection.
 """
 
 import uuid as uuid_pkg
@@ -47,7 +47,7 @@ ASK_CALLBACK_PREFIX = "agi:"  # agent interrupt (ask_user) Telegram callbacks (F
 # The chat-agent's prompt + procedure version (plan §4 / D-11): bump when the agent system
 # prompt, the intake/plan/verify procedure, or the tool catalogue changes meaningfully, so every
 # agent run in `ai_decision_log` traces to the exact behaviour that produced it.
-AGENT_PROMPT_VERSION = "chat-agent@1"
+AGENT_PROMPT_VERSION = "chat-agent@2"
 
 AGENT_SYSTEM_PROMPT = (
     "You are MyPA, a helpful personal assistant chatting with the user over a messaging channel. "
@@ -72,6 +72,10 @@ INTAKE_SYSTEM_PROMPT = (
     "things, plan the day across tasks and the calendar). "
     "If unsure between agent and plan, choose 'plan'; if unsure whether any of the user's data is needed, "
     "choose 'agent'."
+)
+
+INTAKE_BRIEFING_HINT = (
+    "Today's briefing is waiting for the user's choice; a message that only picks or answers it is 'simple'."
 )
 
 PLAN_SYSTEM_PROMPT = (
@@ -104,7 +108,9 @@ INTAKE_RESPONSE_FORMAT = LlmProviderResponseFormat(name="intake_route", schema_=
 PLAN_RESPONSE_FORMAT = LlmProviderResponseFormat(name="agent_plan", schema_=AgentPlan.model_json_schema())
 
 
-async def classify_intake(latest_user_text: str, user_id: uuid_pkg.UUID) -> IntakeKind:
+async def classify_intake(
+    latest_user_text: str, user_id: uuid_pkg.UUID, *, briefing_waiting: bool = False
+) -> IntakeKind:
     """One cheap low-tier structured call. Unsure maps to 'agent'/'plan' (the model is told so, and
     a validation failure after retries would propagate — the same hard-fail contract as the rest of
     the structured paths)."""
@@ -114,6 +120,7 @@ async def classify_intake(latest_user_text: str, user_id: uuid_pkg.UUID) -> Inta
         tier="low",
         messages=[
             LlmMessage(role="system", content=INTAKE_SYSTEM_PROMPT),
+            *([LlmMessage(role="system", content=INTAKE_BRIEFING_HINT)] if briefing_waiting else []),
             LlmMessage(role="user", content=latest_user_text),
         ],
         response_format=INTAKE_RESPONSE_FORMAT,
@@ -158,22 +165,26 @@ async def generate_chat_reply(
 
     if conversation["kind"] == "clarification":
         outcome = await _run_clarification_reply(db, user_id, conversation, on_step=on_step)
-        return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=None)
+        return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=None, route="agent")
 
     user = await crud_users.get(db=db, id=user_id)
     briefing = await load_todays_briefing(db, user, datetime.now(UTC)) if user else None
     awaiting_pick = briefing is not None and briefing["resolved_at"] is None and bool(briefing["options"])
 
     latest = await _latest_user_text(db, user_id, conversation_id)
-    route = "simple" if awaiting_pick or latest is None else await classify_intake(latest, user_id)
+    # shortcut: a message that both picks and asks for something routes to the agent, so the pick isn't
+    # recorded (the briefing card's buttons still work); split the turn if that proves common.
+    route = "simple" if latest is None else await classify_intake(latest, user_id, briefing_waiting=awaiting_pick)
     if route == "simple":
-        return await generate_conversation_reply(db, user_id, conversation_id)
+        reply = await generate_conversation_reply(db, user_id, conversation_id)
+        await record_agent_decision(db, user_id, conversation_id, AgentResult(text=reply.text, steps=0), route="simple")
+        return reply
 
     assert latest is not None  # route is 'simple' whenever latest is None, so the agent path has text
     outcome = await _run_agent_reply(
         db, user_id, conversation_id, user, briefing, latest, plan=route == "plan", on_step=on_step
     )
-    return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=briefing)
+    return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=briefing, route=route)
 
 
 async def _finish_agent_outcome(
@@ -183,6 +194,7 @@ async def _finish_agent_outcome(
     outcome: AgentResult | AgentSuspended,
     *,
     briefing: dict[str, Any] | None,
+    route: IntakeKind,
 ) -> ConversationReply:
     """Shared tail for every agent run: a suspension persists the paused run and replies with the
     confirm keyboard (the resume job picks it up on the tap); a completed run is logged and its text
@@ -200,7 +212,7 @@ async def _finish_agent_outcome(
             markup = await post_interrupt(db, user_id, conversation_id, run["id"], outcome)
             return ConversationReply(text=outcome.question, briefing=briefing, reply_markup=markup, interrupt=True)
         return ConversationReply(text=outcome.label, briefing=briefing, reply_markup=confirm_keyboard(run["id"]))
-    await record_agent_decision(db, user_id, conversation_id, outcome)
+    await record_agent_decision(db, user_id, conversation_id, outcome, route=route)
     return ConversationReply(text=outcome.text, briefing=briefing)
 
 
@@ -251,13 +263,21 @@ async def post_interrupt(
 
 
 async def record_agent_decision(
-    db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID, result: AgentResult
+    db: AsyncSession,
+    user_id: uuid_pkg.UUID,
+    conversation_id: uuid_pkg.UUID,
+    result: AgentResult,
+    *,
+    route: IntakeKind | None = None,
 ) -> None:
     """One metadata-only `ai_decision_log` row per completed agent run (plan §6): the tools it
     called + their outcomes, the step count, the verify flag, and the prompt version — no user
     content. Written here for a run that finished inline, and by the resume job for a run that
     was confirmed. (1.14 adds the token ledger; this is the basic decision trace. The refuse-at-cap
-    seam belongs to 1.11/1.14's LLM budget, not here.)"""
+    seam belongs to 1.11/1.14's LLM budget, not here.)
+
+    `route` (1.17) is the intake route; the simple path logs a row too (steps=0, no tools). A run
+    resumed after a confirm/ask tap logs route=None — the suspended state doesn't carry it."""
     await crud_ai_decision_logs.create(
         db=db,
         object=AiDecisionLogCreateInternal(
@@ -267,6 +287,7 @@ async def record_agent_decision(
             steps=result.steps,
             verified=result.verified,
             tools=[{"tool": name, "ok": ok} for name, ok in result.tool_outcomes],
+            route=route,
         ),
     )
 
