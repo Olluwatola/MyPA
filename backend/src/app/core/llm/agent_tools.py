@@ -13,9 +13,12 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...crud.crud_ai_access_audits import crud_ai_access_audits
 from ...crud.crud_goals import crud_goals
 from ...crud.crud_integration_connections import crud_integration_connections
+from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
 from ...crud.crud_tasks import crud_tasks
+from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
 from ...schemas.goal import GoalCreateInternal, GoalRead
 from ...schemas.item_origin import ItemOrigin
 from ...schemas.task import TaskCreateInternal, TaskRead
@@ -43,9 +46,24 @@ def _agent_origin() -> dict[str, Any] | None:
     return origin.as_json() if origin else None
 
 
+def _origin_suffix(row: dict[str, Any]) -> str:
+    """` — from email "Your Netflix sign-in" (Dec 2)` (1.17), so the agent can say where an item came
+    from without a second call. Empty for manual items."""
+    source = row.get("source")
+    if not source or source == "manual":
+        return ""
+    origin = row.get("origin") or {}
+    label = f" “{origin['label']}”" if origin.get("label") else ""
+    when = ""
+    if origin.get("occurred_at"):
+        occurred = datetime.fromisoformat(origin["occurred_at"])
+        when = f" ({occurred:%b} {occurred.day})"
+    return f" — from {source}{label}{when}"
+
+
 def _format_task(row: dict[str, Any]) -> str:
     due = f", due {row['due_date'].isoformat()}" if row["due_date"] else ""
-    return f"- {row['title']} [{row['status']}, urgency {row['urgency']}{due}]"
+    return f"- {row['title']} [{row['status']}, urgency {row['urgency']}{due}]{_origin_suffix(row)}"
 
 
 async def _search_tasks(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
@@ -79,7 +97,7 @@ async def _list_goals(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> s
     goals = await load_open_goals(db, user_id)
     if not goals:
         return "No open goals."
-    return format_goals_for_chat(goals)
+    return "\n".join(format_goals_for_chat([goal]) + _origin_suffix(goal) for goal in goals)
 
 
 async def _search_memory(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
@@ -275,6 +293,55 @@ async def _link_task_to_goal(db: AsyncSession, user_id: uuid_pkg.UUID, args: dic
     return f"Linked “{task['title']}” to goal “{goal['title']}”."
 
 
+async def _get_item_origin(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
+    """Where one task or goal came from (1.17): its recorded origin plus the remembered summary of the
+    source, all from the database — no live Gmail/Calendar fetch. Each call writes one
+    `ai_access_audit` row (the AI read a personal record)."""
+    item_type = args.get("item_type")
+    name = (args.get("name") or "").strip()
+    if item_type not in ("task", "goal") or not name:
+        raise ToolActionFailed("Provide item_type (task or goal) and the item's name.")
+    if item_type == "task":
+        result = await crud_tasks.get_multi(
+            db=db, user_id=user_id, is_deleted=False, limit=TASK_TOOL_LIMIT,
+            schema_to_select=TaskRead, return_total_count=False, sort_columns="created_at", sort_orders="desc",
+        )
+        rows = list(result["data"])  # type: ignore[arg-type]
+    else:
+        rows = await _live_goals(db, user_id)
+    item = _resolve_one(rows, name, item_type)
+    await crud_ai_access_audits.create(
+        db=db,
+        object=AiAccessAuditCreateInternal(
+            user_id=user_id, actor="chat_agent", source_type=item_type, source_id=item["id"],
+            purpose="agent traced item origin",
+        ),
+    )
+
+    lines = [f"{item_type.capitalize()} “{item['title']}” — source: {item['source']}."]
+    origin = item.get("origin")
+    if item["source"] == "manual":
+        lines.append("The user added it themselves.")
+    elif not origin:
+        lines.append("No source recorded (it predates source tracking).")
+    else:
+        details = {
+            "Kind": origin.get("kind"),
+            "From": origin.get("label"),
+            "When": origin.get("occurred_at"),
+            "Link": origin.get("url"),
+            "Source id": origin.get("ref"),
+            "Quote": f"“{origin['excerpt']}”" if origin.get("excerpt") else None,
+            "Confidence": origin.get("confidence"),
+        }
+        lines += [f"{key}: {value}" for key, value in details.items() if value is not None]
+    if item.get("memory_record_id"):
+        record = await crud_memory_extraction_records.get(db=db, id=item["memory_record_id"], user_id=user_id)
+        if record:
+            lines.append(f"What was remembered from the source: {record['summary']}")
+    return "\n".join(lines)
+
+
 READ_TOOLS: list[Tool] = [
     Tool(
         definition=ToolDefinition(
@@ -297,6 +364,24 @@ READ_TOOLS: list[Tool] = [
             parameters={"type": "object", "properties": {}},
         ),
         handler=_list_goals,
+    ),
+    Tool(
+        definition=ToolDefinition(
+            name="get_item_origin",
+            description=(
+                "Find out where one of the user's tasks or goals came from: the email, calendar event, chat or "
+                "Notion block it was created from, when, a link, and the quote that made it one."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "item_type": {"type": "string", "enum": ["task", "goal"]},
+                    "name": {"type": "string", "description": "The task or goal title, or a distinctive part of it."},
+                },
+                "required": ["item_type", "name"],
+            },
+        ),
+        handler=_get_item_origin,
     ),
     Tool(
         definition=ToolDefinition(
