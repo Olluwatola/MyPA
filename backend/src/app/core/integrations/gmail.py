@@ -3,11 +3,13 @@ for these; only the Pub/Sub client itself gets the SDK exception, see pubsub.py)
 """
 
 import base64
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 from typing import Any
 
 import httpx
 
+from ...schemas.item_origin import ItemOrigin
 from ..utils.http_retry import execute_with_retry
 
 GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -121,6 +123,22 @@ def parse_gmail_message(message: dict[str, Any]) -> str:
     body_text = _extract_body(payload)
 
     return "\n".join([f"From: {sender}", f"Subject: {subject}", "", body_text])
+
+
+def gmail_message_origin(message: dict[str, Any]) -> ItemOrigin:
+    """Where a task/goal extracted from this message came from (1.17): ids, "Subject — From", the
+    received time and a link to the thread. No body text — the excerpt comes from extraction."""
+    headers = {h["name"]: h["value"] for h in message.get("payload", {}).get("headers", [])}
+    label = " — ".join(part for part in (headers.get("Subject"), headers.get("From")) if part) or None
+    internal_ms = message.get("internalDate")
+    thread_id = message.get("threadId")
+    return ItemOrigin(
+        kind="email",
+        ref=message.get("id"),
+        label=label,
+        occurred_at=datetime.fromtimestamp(int(internal_ms) / 1000, UTC) if internal_ms else None,
+        url=f"https://mail.google.com/mail/u/0/#all/{thread_id}" if thread_id else None,
+    )
 
 
 def _extract_body(payload: dict[str, Any]) -> str:

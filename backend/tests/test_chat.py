@@ -74,7 +74,7 @@ class TestGenerateChatReplyRouting:
         return (
             patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"first_name": "Tola"})),
             patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=briefing)),
-            patch(f"{MODULE}._latest_user_text", new=AsyncMock(return_value="hello")),
+            patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value={"content": "hello"})),
             patch(f"{MODULE}.classify_intake", new=AsyncMock(return_value=route)),
             patch(f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="oneshot"))),  # noqa: E501
             patch(f"{MODULE}._run_agent_reply", new=AsyncMock(return_value=AgentResult(text="agent answer", steps=1))),
@@ -151,7 +151,7 @@ class TestGenerateChatReplySuspension:
             patch(f"{MODULE}.crud_conversations.get", new=AsyncMock(return_value={"kind": "user_started"})),
             patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"first_name": "Tola"})),
             patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=None)),
-            patch(f"{MODULE}._latest_user_text", new=AsyncMock(return_value="add milk")),
+            patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value={"content": "add milk"})),
             patch(f"{MODULE}.classify_intake", new=AsyncMock(return_value="agent")),
             patch(f"{MODULE}._run_agent_reply", new=AsyncMock(return_value=suspended)),
             patch(f"{MODULE}.crud_agent_runs.create", new=AsyncMock(return_value={"id": run_id})) as create,
@@ -286,6 +286,7 @@ class TestClarificationConversation:
                 new=AsyncMock(return_value={"kind": "clarification", "id": uuid4()}),
             ),
             patch(f"{MODULE}.assemble_history", new=AsyncMock(return_value=history)),
+            patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value={"notion_page_id": "p1"})),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.load_tool_grants", new=AsyncMock(return_value=frozenset())),

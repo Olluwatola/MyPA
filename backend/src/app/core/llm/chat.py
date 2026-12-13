@@ -25,6 +25,7 @@ from ...crud.crud_users import crud_users
 from ...schemas.agent_run import AgentRunCreateInternal, AgentRunRead, AgentRunStatus
 from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
 from ...schemas.conversation import ConversationRead
+from ...schemas.item_origin import ItemOrigin
 from ...schemas.message import FeedOption, InterruptPayload, MessageChannel, MessageCreateInternal, MessageRead
 from ...schemas.tool_grant import ToolGrantRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
@@ -34,7 +35,7 @@ from ..notion.clarification import get_oldest_pending_clarification
 from . import service
 from .agent import DEFAULT_MAX_STEPS, AgentResult, AgentSuspended, StepCallback, run_agent
 from .agent_notion_tools import CLARIFICATION_TOOLS
-from .agent_tools import AGENT_TOOLS
+from .agent_tools import AGENT_TOOLS, current_turn_origin
 from .context import assemble_history, format_preamble, load_preferences
 from .conversation import ConversationReply, generate_conversation_reply
 from .provider import LlmMessage, LlmProviderResponseFormat
@@ -162,6 +163,7 @@ async def generate_chat_reply(
         db=db, id=conversation_id, user_id=user_id, schema_to_select=ConversationRead
     )
     assert conversation is not None, "conversation vanished between the user turn and the reply"
+    turn = await bind_turn_origin(db, user_id, conversation_id)
 
     if conversation["kind"] == "clarification":
         outcome = await _run_clarification_reply(db, user_id, conversation, on_step=on_step)
@@ -171,7 +173,7 @@ async def generate_chat_reply(
     briefing = await load_todays_briefing(db, user, datetime.now(UTC)) if user else None
     awaiting_pick = briefing is not None and briefing["resolved_at"] is None and bool(briefing["options"])
 
-    latest = await _latest_user_text(db, user_id, conversation_id)
+    latest = turn["content"] if turn else None
     # shortcut: a message that both picks and asks for something routes to the agent, so the pick isn't
     # recorded (the briefing card's buttons still work); split the turn if that proves common.
     route = "simple" if latest is None else await classify_intake(latest, user_id, briefing_waiting=awaiting_pick)
@@ -312,13 +314,39 @@ def confirm_keyboard(run_id: uuid_pkg.UUID) -> dict[str, Any]:
     return {"inline_keyboard": [[{"text": text, "callback_data": data} for text, data in row]]}
 
 
-async def _latest_user_text(
+async def bind_turn_origin(
     db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID
-) -> str | None:
+) -> dict[str, Any] | None:
+    """Load the conversation's latest user turn and set it as the origin of anything the agent creates
+    in this run (1.17) — called before every agent run, inline or resumed. Returns the turn."""
+    conversation = await crud_conversations.get(
+        db=db, id=conversation_id, user_id=user_id, schema_to_select=ConversationRead
+    )
+    turn = await _latest_user_turn(db, user_id, conversation_id)
+    current_turn_origin.set(
+        ItemOrigin(
+            kind="chat_agent",
+            ref=str(conversation_id),
+            label=conversation["title"] if conversation else None,
+            occurred_at=turn["created_at"],
+            url=f"/chat?c={conversation_id}",
+            excerpt=turn["content"],
+            message_id=turn["id"],
+        )
+        if turn
+        else None
+    )
+    return turn
+
+
+async def _latest_user_turn(
+    db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID
+) -> dict[str, Any] | None:
     result = await crud_messages.get_multi(
         db=db,
         conversation_id=conversation_id,
         user_id=user_id,
+        role="user",
         type="text",
         sort_columns="seq",
         sort_orders="desc",
@@ -327,7 +355,7 @@ async def _latest_user_text(
         return_total_count=False,
     )
     rows = result["data"]
-    return rows[0]["content"] if rows else None  # type: ignore[index]
+    return rows[0] if rows else None  # type: ignore[index,return-value]
 
 
 async def _run_clarification_reply(

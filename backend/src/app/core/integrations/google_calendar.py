@@ -5,6 +5,7 @@ from typing import Any
 
 import httpx
 
+from ...schemas.item_origin import ItemOrigin
 from ..utils.http_retry import execute_with_retry
 
 CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3"
@@ -105,6 +106,18 @@ async def calendar_create_event(access_token: str, start: datetime, end: datetim
     data: dict[str, Any] = response.json()
     event_id: str = data["id"]
     return event_id
+
+
+def calendar_event_origin(event: dict[str, Any]) -> ItemOrigin:
+    """Where a task/goal extracted from this event came from (1.17): id, title, start, link."""
+    start = event.get("start", {})
+    return ItemOrigin(
+        kind="calendar",
+        ref=event.get("id"),
+        label=event.get("summary"),
+        occurred_at=start.get("dateTime") or start.get("date"),
+        url=event.get("htmlLink"),
+    )
 
 
 def parse_calendar_event(event: dict[str, Any]) -> str:

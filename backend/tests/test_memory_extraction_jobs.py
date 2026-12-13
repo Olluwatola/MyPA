@@ -38,13 +38,15 @@ def _conversation(user_id, *, kind="user_started", extracted_through_seq=None, i
         "id": uuid7(),
         "user_id": user_id,
         "kind": kind,
+        "title": "Today",
         "extracted_through_seq": extracted_through_seq,
         "last_activity_at": NOW - timedelta(seconds=idle_seconds),
     }
 
 
 def _turn(seq, content, channel="telegram", age_seconds=60):
-    return {"seq": seq, "content": content, "channel": channel, "created_at": NOW - timedelta(seconds=age_seconds)}
+    created_at = NOW - timedelta(seconds=age_seconds)
+    return {"id": uuid7(), "seq": seq, "content": content, "channel": channel, "created_at": created_at}
 
 
 @contextmanager
@@ -80,6 +82,10 @@ class TestRunConversationExtraction:
 
         m.pipeline.assert_awaited_once()
         kwargs = m.pipeline.await_args.kwargs
+        origin = kwargs["origin"]  # 1.17: the conversation + its last extracted turn
+        assert origin.kind == "conversation" and origin.ref == str(conversation["id"])
+        assert origin.label == "Today" and origin.message_id == turns[-1]["id"]
+        assert origin.url == f"/chat?c={conversation['id']}"
         assert kwargs["user_id"] == user_id
         assert kwargs["source_type"] == "conversation"
         assert kwargs["content"] == "buy milk\n\ncall the dentist\n\nemail Sam"

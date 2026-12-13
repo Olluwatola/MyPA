@@ -177,6 +177,8 @@ class TestSubmitOnboardingGoals:
         first_call, second_call = mock_goals_crud.create.call_args_list
         assert first_call.kwargs["object"].source == "conversation"
         assert first_call.kwargs["object"].title == "Finish the Q3 report"
+        assert first_call.kwargs["object"].origin["kind"] == "onboarding"  # 1.17
+        assert second_call.kwargs["object"].origin is None  # typed by the user: manual, no origin
         assert second_call.kwargs["object"].source == "manual"
         assert second_call.kwargs["object"].title == "Learn Spanish"
 

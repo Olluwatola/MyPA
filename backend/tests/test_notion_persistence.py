@@ -157,7 +157,7 @@ class TestCreateItem:
         ):
             mock_goals.create = AsyncMock(return_value={"id": uuid7()})
             mock_links.create = AsyncMock()
-            await _create_item(mock_db, uuid7(), "block-1", uuid7(), action)
+            await _create_item(mock_db, uuid7(), "block-1", "page-1", uuid7(), action)
 
         created = mock_goals.create.call_args.kwargs["object"]
         assert created.target_date == date(2027, 4, 1)
@@ -174,7 +174,7 @@ class TestCreateItem:
             patch(f"{MODULE}.crud_notion_block_link", MagicMock(create=AsyncMock())),
         ):
             mock_tasks.create = AsyncMock(return_value={"id": uuid7()})
-            await _create_item(mock_db, uuid7(), "block-1", uuid7(), action)
+            await _create_item(mock_db, uuid7(), "block-1", "page-1", uuid7(), action)
 
         created = mock_tasks.create.call_args.kwargs["object"]
         assert created.goal_id == goal_id

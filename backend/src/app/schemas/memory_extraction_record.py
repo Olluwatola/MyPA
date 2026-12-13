@@ -35,6 +35,10 @@ class ExtractedGoal(BaseModel):
     horizon: Literal["short_term", "long_term"] | None = None
     target_date: date | None = None
     confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    # The shortest verbatim phrase from the source that justifies it (1.17) — becomes origin.excerpt.
+    evidence: str | None = Field(
+        default=None, description="The shortest verbatim phrase from the source that makes this a goal, <= 200 chars."
+    )
 
 
 class ExtractedPreference(BaseModel):
@@ -55,6 +59,10 @@ class ExtractedTaskCandidate(BaseModel):
     urgency: Literal["low", "medium", "high"] = "medium"
     effort_level: Literal["deep_focus", "light_focus", "passive"] | None = None
     confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    # The shortest verbatim phrase from the source that justifies it (1.17) — becomes origin.excerpt.
+    evidence: str | None = Field(
+        default=None, description="The shortest verbatim phrase from the source that makes this a task, <= 200 chars."
+    )
     # The LLM's pick from the numbered open-goal list in its prompt, and how sure it is.
     goal_ref: int | None = None
     goal_link_confidence: Annotated[float | None, Field(ge=0.0, le=1.0)] = None

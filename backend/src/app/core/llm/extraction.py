@@ -16,6 +16,7 @@ from ...crud.crud_memory_extraction_records import crud_memory_extraction_record
 from ...crud.crud_tasks import crud_tasks
 from ...schemas.embedding import EmbeddingCreate
 from ...schemas.goal import GoalCreateInternal
+from ...schemas.item_origin import ItemOrigin
 from ...schemas.memory_extraction_record import (
     MemoryExtractionRecordCreate,
     MemoryExtractionRecordRead,
@@ -37,7 +38,7 @@ logger = logging.getLogger(__name__)
 # extraction schema, or the pipeline's promotion rules change meaningfully, so every stored
 # `memory_extraction_record` (and the engine's ai_decision_log row) traces to the exact behaviour
 # that produced it. Mirrors AGENT_PROMPT_VERSION in core/llm/chat.py.
-EXTRACTION_PROMPT_VERSION = "extraction@1"
+EXTRACTION_PROMPT_VERSION = "extraction@2"
 
 # Goals are auto-created only from chat and email — never calendar (decisions-log.md
 # 2026-09-24), and never from `POST /memory/ingest` with `source_type="notion"` (Notion
@@ -53,7 +54,8 @@ SYSTEM_PROMPT = (
     "goal's target_date only if a real date is stated. If the user's open goals are listed, do not "
     "extract a goal that is already on that list, and for each task set goal_ref to the number of "
     "the listed goal it clearly serves, with an honest goal_link_confidence; leave both empty if "
-    "you're unsure, and never refer to a goal that isn't listed."
+    "you're unsure, and never refer to a goal that isn't listed. For each task and goal, set evidence to "
+    "the shortest verbatim phrase from the content that makes it one (200 characters at most)."
 )
 
 EXTRACTION_RESPONSE_FORMAT = LlmProviderResponseFormat(
@@ -89,10 +91,15 @@ async def run_memory_extraction_pipeline(
     source_channel: str | None,
     content: str,
     embed: bool = True,
+    origin: ItemOrigin | None = None,
 ) -> dict[str, Any]:
     """`embed=False` skips the embedding step — used by calendar ingestion (no similarity
     search need for event content, see decisions-log.md). Every existing call site is
-    unchanged by this default; only `process_calendar_webhook` passes `embed=False`."""
+    unchanged by this default; only `process_calendar_webhook` passes `embed=False`.
+
+    `origin` (1.17) is the source each created task/goal points back to; each gets a copy with that
+    candidate's own evidence quote and confidence. A near-duplicate that only fills an existing item's
+    blanks never touches its origin (`origin` isn't a dedup fillable field), so the first source wins."""
     # Trim overlong input from the START, keeping the most recent tail (engine-1 fix 1 / N-52): a
     # batched conversation or a long email can exceed the model's useful window, and the recent end
     # carries the live commitments. Still one call — only the input is bounded.
@@ -106,6 +113,11 @@ async def run_memory_extraction_pipeline(
     # Loaded before the call: the prompt lists them so the AI can link a task to one.
     open_goals = await load_open_goals(db, user_id)
     result = await call_extraction_llm(user_id, content, open_goals)
+    if source_type == "notion":  # raw Notion text is never persisted, not even as a quote
+        for task in result.tasks:
+            task.evidence = None
+        for goal in result.goals:
+            goal.evidence = None
 
     # Resolved before the record is written, so the stored `tasks` JSONB shows which
     # links were accepted. Unsure links are never saved (Feature 1.11 will ask).
@@ -163,6 +175,7 @@ async def run_memory_extraction_pipeline(
                         target_date=goal.target_date,
                         source=source_type,  # type: ignore[arg-type]
                         memory_record_id=record["id"],
+                        origin=_candidate_origin(origin, goal.evidence, goal.confidence),
                     ),
                     commit=False,
                 )
@@ -183,6 +196,7 @@ async def run_memory_extraction_pipeline(
                     memory_record_id=record["id"],
                     # An AI link never sets goal_id_manually_set — only a user choice is sticky.
                     goal_id=candidate.goal_id,
+                    origin=_candidate_origin(origin, candidate.evidence, candidate.confidence),
                 ),
                 commit=False,
             )
@@ -199,3 +213,10 @@ async def run_memory_extraction_pipeline(
         f"goals {goals_promoted}/{len(result.goals)} promoted, goal_links={goal_links}."
     )
     return record
+
+
+def _candidate_origin(origin: ItemOrigin | None, evidence: str | None, confidence: float) -> dict[str, Any] | None:
+    if origin is None:
+        return None
+    # model_validate, not model_copy: the excerpt cap is a validator.
+    return ItemOrigin.model_validate({**origin.model_dump(), "excerpt": evidence, "confidence": confidence}).as_json()

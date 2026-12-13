@@ -39,6 +39,7 @@ from ...models.message import Message
 from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
 from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
 from ...schemas.conversation import ConversationRead
+from ...schemas.item_origin import ItemOrigin
 from ...schemas.message import MessageRead
 from ..config import settings
 from ..db.database import local_session
@@ -105,6 +106,14 @@ async def _extract_and_advance(db: AsyncSession, conversation: dict[str, Any], t
         source_channel=latest["channel"],
         content=content,
         embed=True,
+        origin=ItemOrigin(
+            kind="conversation",
+            ref=str(conversation["id"]),
+            label=conversation["title"],
+            occurred_at=latest["created_at"],
+            url=f"/chat?c={conversation['id']}",
+            message_id=latest["id"],
+        ),
     )
     # Advance the watermark only after the pipeline committed its writes — an at-least-once contract:
     # a crash before this re-extracts the same turns next run, and the pipeline's own near-duplicate

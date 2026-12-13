@@ -34,11 +34,12 @@ from .gmail import (
     gmail_get_message,
     gmail_list_history,
     gmail_list_messages,
+    gmail_message_origin,
     gmail_watch,
     message_matches_ingestion_labels,
     parse_gmail_message,
 )
-from .google_calendar import calendar_list_events, calendar_watch, parse_calendar_event
+from .google_calendar import calendar_event_origin, calendar_list_events, calendar_watch, parse_calendar_event
 from .pubsub import ack_messages, pull_messages
 from .token_refresh import get_valid_access_token
 
@@ -182,6 +183,7 @@ async def process_gmail_notification(ctx: dict[str, Any], connection_id: str, ne
                     source_channel=None,
                     content=content,
                     embed=True,
+                    origin=gmail_message_origin(message),
                 )
                 await mark_item_synced(
                     db, connection["user_id"], "email", message_id, content, record["id"], existing_row
@@ -245,6 +247,7 @@ async def process_calendar_webhook(ctx: dict[str, Any], connection_id: str) -> N
                     source_channel=None,
                     content=content,
                     embed=False,
+                    origin=calendar_event_origin(event),
                 )
                 if event_id is not None:
                     await mark_item_synced(
@@ -330,7 +333,13 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
                                 summaries.append(recovered)
                         continue
                     record = await run_memory_extraction_pipeline(
-                        db=db, user_id=user_uuid, source_type="email", source_channel=None, content=content, embed=True
+                        db=db,
+                        user_id=user_uuid,
+                        source_type="email",
+                        source_channel=None,
+                        content=content,
+                        embed=True,
+                        origin=gmail_message_origin(message),
                     )
                     summaries.append(("email", record["summary"]))
                     await mark_item_synced(db, user_uuid, "email", message_id, content, record["id"], existing_row)
@@ -382,6 +391,7 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
                         # Embed onboarding calendar summaries (1.10.9 / N-19) so synthesis can cluster
                         # them alongside the already-embedded email summaries.
                         embed=True,
+                        origin=calendar_event_origin(event),
                     )
                     summaries.append(("calendar", record["summary"]))
                     if event_id is not None:

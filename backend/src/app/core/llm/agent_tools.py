@@ -7,6 +7,7 @@ Write tools (confirm-gated) and the Notion suite land in later slices.
 """
 
 import uuid as uuid_pkg
+from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -16,6 +17,7 @@ from ...crud.crud_goals import crud_goals
 from ...crud.crud_integration_connections import crud_integration_connections
 from ...crud.crud_tasks import crud_tasks
 from ...schemas.goal import GoalCreateInternal, GoalRead
+from ...schemas.item_origin import ItemOrigin
 from ...schemas.task import TaskCreateInternal, TaskRead
 from ..goals.context import format_goals_for_chat, load_open_goals
 from ..integrations.google_calendar import calendar_list_events, parse_calendar_event
@@ -28,6 +30,17 @@ from .retrieval import search_similar_memories
 TASK_TOOL_LIMIT = 50
 CALENDAR_DEFAULT_DAYS = 7
 GOAL_STATUSES = ("open", "paused", "done", "dropped")
+
+# The user turn that triggered this agent run (1.17), stamped as the origin of anything the agent
+# creates. Set by core/llm/chat.py::bind_turn_origin per run (each arq job runs in its own context).
+# shortcut: handlers only receive user_id, so a ContextVar carries it; swap to an explicit tool-context
+# argument if more tools need run context.
+current_turn_origin: ContextVar[ItemOrigin | None] = ContextVar("current_turn_origin", default=None)
+
+
+def _agent_origin() -> dict[str, Any] | None:
+    origin = current_turn_origin.get()
+    return origin.as_json() if origin else None
 
 
 def _format_task(row: dict[str, Any]) -> str:
@@ -201,6 +214,7 @@ async def _create_task(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> 
             description=args.get("description"),
             due_date=_parse_date(args.get("due_date")),
             urgency=urgency,  # type: ignore[arg-type]
+            origin=_agent_origin(),
         ),
         schema_to_select=TaskRead,
     )
@@ -230,6 +244,7 @@ async def _create_goal(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> 
             title=title[:255],
             description=args.get("description"),
             horizon=horizon,  # type: ignore[arg-type]
+            origin=_agent_origin(),
         ),
         schema_to_select=GoalRead,
     )

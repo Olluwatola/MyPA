@@ -1176,6 +1176,7 @@ export interface components {
              * @default false
              */
             description_manually_set: boolean;
+            origin?: components["schemas"]["ItemOrigin"] | null;
         };
         /** GoalStatusUpdate */
         GoalStatusUpdate: {
@@ -1257,6 +1258,28 @@ export interface components {
              * @default false
              */
             multiselect: boolean;
+        };
+        /** ItemOrigin */
+        ItemOrigin: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "email" | "calendar" | "conversation" | "chat_agent" | "notion" | "onboarding";
+            /** Ref */
+            ref?: string | null;
+            /** Label */
+            label?: string | null;
+            /** Occurred At */
+            occurred_at?: string | null;
+            /** Url */
+            url?: string | null;
+            /** Excerpt */
+            excerpt?: string | null;
+            /** Confidence */
+            confidence?: number | null;
+            /** Message Id */
+            message_id?: string | null;
         };
         /**
          * MemoryDeleteAllRead
@@ -1716,6 +1739,7 @@ export interface components {
              * @default false
              */
             goal_id_manually_set: boolean;
+            origin?: components["schemas"]["ItemOrigin"] | null;
         };
         /** TaskStatusUpdate */
         TaskStatusUpdate: {

@@ -105,6 +105,7 @@ class TestResumeAgentAsk:
             patch(f"{JOBS}.crud_messages") as msgs,
             patch(f"{JOBS}.resolve_message", new=AsyncMock()) as resolve,
             patch(f"{JOBS}.load_tool_grants", new=AsyncMock(return_value=frozenset())),
+            patch(f"{JOBS}.bind_turn_origin", new=AsyncMock()),
             patch(f"{JOBS}.resume_agent", new=AsyncMock(return_value=AgentResult(text="ok", steps=2))) as resume,
             patch(f"{JOBS}._persist_and_send_outcome", new=AsyncMock()) as deliver,
         ):

@@ -21,6 +21,7 @@ from ...crud.crud_notion_block_link import crud_notion_block_link
 from ...crud.crud_tasks import crud_tasks
 from ...schemas.embedding import EmbeddingCreate
 from ...schemas.goal import GoalCreateInternal
+from ...schemas.item_origin import ItemOrigin
 from ...schemas.memory_extraction_record import MemoryExtractionRecordCreate, MemoryExtractionRecordRead
 from ...schemas.notion_block_link import NotionBlockLinkCreate
 from ...schemas.task import TaskCreateInternal
@@ -83,7 +84,7 @@ async def persist_notion_block_outcome(
 
         for action in actions:
             if action.kind == "create":
-                await _create_item(db, user_id, notion_block_id, record["id"], action)
+                await _create_item(db, user_id, notion_block_id, notion_page_id, record["id"], action)
             elif action.kind == "update":
                 await _update_item(db, action)
             elif action.kind == "unlink":
@@ -102,6 +103,7 @@ async def _create_item(
     db: AsyncSession,
     user_id: uuid_pkg.UUID,
     notion_block_id: str,
+    notion_page_id: str,
     memory_record_id: uuid_pkg.UUID,
     action: NotionPersistenceAction,
 ) -> None:
@@ -112,6 +114,15 @@ async def _create_item(
     assert action.title is not None, "title is required for a 'create' action"
     if action.confidence < settings.CONFIDENCE_THRESHOLD:
         return
+
+    # Never an excerpt: raw Notion text is never persisted. shortcut: no page title or edit time —
+    # neither reaches this write path; thread them through the callers if the label is wanted.
+    origin = ItemOrigin(
+        kind="notion",
+        ref=notion_block_id,
+        url=f"https://www.notion.so/{notion_page_id.replace('-', '')}#{notion_block_id.replace('-', '')}",
+        confidence=action.confidence,
+    ).as_json()
 
     if action.item_type == "task":
         created: Any = await crud_tasks.create(
@@ -126,6 +137,7 @@ async def _create_item(
                 source="notion",
                 memory_record_id=memory_record_id,
                 goal_id=action.goal_id,
+                origin=origin,
             ),
             commit=False,
         )
@@ -142,6 +154,7 @@ async def _create_item(
                 horizon=action.horizon,
                 source="notion",
                 memory_record_id=memory_record_id,
+                origin=origin,
             ),
             commit=False,
         )

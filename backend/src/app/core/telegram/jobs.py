@@ -29,6 +29,7 @@ from ..llm.agent_tools import AGENT_TOOLS
 from ..llm.chat import (
     AGENT_CONFIRM_PREFIX,
     ASK_CALLBACK_PREFIX,
+    bind_turn_origin,
     confirm_keyboard,
     generate_chat_reply,
     load_tool_grants,
@@ -424,6 +425,7 @@ async def resume_agent_run(
             grants = grants | {pending_tool}
 
         agent_decision = "skip" if decision == "n" else "run"
+        await bind_turn_origin(db, user_uuid, conversation_id)
         outcome = await resume_agent(db, user_uuid, state, AGENT_TOOLS, grants, decision=agent_decision)
         await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, conversation_id, outcome)
 
@@ -554,6 +556,7 @@ async def resume_agent_ask(
         await db.commit()
 
         grants = await load_tool_grants(db, user_uuid)
+        await bind_turn_origin(db, user_uuid, run["conversation_id"])
         outcome = await resume_agent(db, user_uuid, run["state"], AGENT_TOOLS, grants, answer=answer)
         await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, run["conversation_id"], outcome)
 

@@ -3530,6 +3530,16 @@
             "type": "boolean",
             "title": "Description Manually Set",
             "default": false
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -3740,6 +3750,106 @@
         "type": "object",
         "title": "InterruptPayload",
         "description": "Payload for a `type=\"interrupt\"` message (Feature 1.11): whether the agent's question takes\nseveral answers. The option buttons live on `options` (FeedOption, ids assigned by code), the\npaused run on the message's `agent_run_id`. `extra=\"forbid\"` keeps this disjoint from\nBriefingPayload so the `payload` union parses each back to the right type."
+      },
+      "ItemOrigin": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "email",
+              "calendar",
+              "conversation",
+              "chat_agent",
+              "notion",
+              "onboarding"
+            ],
+            "title": "Kind"
+          },
+          "ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "ItemOrigin"
       },
       "MemoryDeleteAllRead": {
         "properties": {
@@ -4972,6 +5082,16 @@
             "type": "boolean",
             "title": "Goal Id Manually Set",
             "default": false
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
