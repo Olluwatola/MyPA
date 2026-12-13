@@ -174,10 +174,10 @@ class LlmTierSettings(BaseSettings):
     picks a provider profile; model names for ALL providers are pre-filled per tier
     regardless of which one is actually selected, so flipping *_PROVIDER alone swaps the
     backing model — no other change needed. All tiers currently default to Gemini (requested
-    2026-12-04); flip any *_PROVIDER back to anthropic/openai/ollama per tier to re-mix.
+    2026-12-04); flip any *_PROVIDER back to anthropic/openai/ollama/openrouter per tier to re-mix.
 
-    Gemini rides the same OpenAI-compatible adapter as `openai`/`ollama` (Google exposes an
-    OpenAI-compatible endpoint); it's a provider profile, not a new adapter."""
+    Gemini and OpenRouter ride the same OpenAI-compatible adapter as `openai`/`ollama` (both expose
+    an OpenAI-compatible endpoint); each is a provider profile, not a new adapter."""
 
     LLM_TIER_HIGH_PROVIDER: str = "gemini"
     LLM_TIER_HIGH_ANTHROPIC_MODEL: str = "claude-opus-5"
@@ -186,24 +186,30 @@ class LlmTierSettings(BaseSettings):
     # the stable gemini-3.5-flash for now (same as medium); bump when a reliable higher tier lands.
     LLM_TIER_HIGH_GEMINI_MODEL: str = "gemini-3.5-flash"
     LLM_TIER_HIGH_OLLAMA_MODEL: str = "llama3.1:70b"
+    LLM_TIER_HIGH_OPENROUTER_MODEL: str = "anthropic/claude-opus-5"
 
     LLM_TIER_MEDIUM_PROVIDER: str = "gemini"
     LLM_TIER_MEDIUM_ANTHROPIC_MODEL: str = "claude-sonnet-5"
     LLM_TIER_MEDIUM_OPENAI_MODEL: str = "gpt-5-mini"
     LLM_TIER_MEDIUM_GEMINI_MODEL: str = "gemini-3.5-flash"
     LLM_TIER_MEDIUM_OLLAMA_MODEL: str = "llama3.1:8b"
+    LLM_TIER_MEDIUM_OPENROUTER_MODEL: str = "openai/gpt-5-mini"
 
     LLM_TIER_LOW_PROVIDER: str = "gemini"
     LLM_TIER_LOW_ANTHROPIC_MODEL: str = "claude-haiku-4-5"
     LLM_TIER_LOW_OPENAI_MODEL: str = "gpt-5-nano"
     LLM_TIER_LOW_GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     LLM_TIER_LOW_OLLAMA_MODEL: str = "llama3.1:8b"
+    LLM_TIER_LOW_OPENROUTER_MODEL: str = "openai/gpt-5-nano"
 
     ANTHROPIC_API_KEY: SecretStr = SecretStr("")
     OPENAI_API_KEY: SecretStr = SecretStr("")
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     GEMINI_API_KEY: SecretStr = SecretStr("")
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    # OpenRouter: one key, many vendors' models (ids are "vendor/model"). Same OpenAI-compatible adapter.
+    OPENROUTER_API_KEY: SecretStr = SecretStr("")
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     OLLAMA_BASE_URL: str = "http://localhost:11434/v1"
     # Ollama ignores this value's contents, but the OpenAI-compatible adapter always
     # sends an Authorization header — a placeholder avoids a special-cased "no auth"

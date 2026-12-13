@@ -28,6 +28,10 @@ def raise_for_llm_status(response: httpx.Response, provider_label: str) -> None:
         raise UnauthorizedException(detail)
     if response.status_code == 429:
         raise RateLimitException(detail)
+    if response.status_code == 402:
+        # Out of provider credits (OpenRouter) — an operator/billing problem upstream, not a malformed
+        # request, so it gets the same 502 as an upstream failure instead of a misleading 422.
+        raise CustomException(status_code=BAD_GATEWAY, detail=detail)
     if response.status_code >= 500:
         # The provider itself failed (outage/overload) — not our request's fault, and not
         # any of fastcrud's named exception types, so a plain 502 (bad gateway) is the

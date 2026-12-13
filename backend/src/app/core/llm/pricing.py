@@ -20,7 +20,7 @@ from ..logger import logging
 
 logger = logging.getLogger(__name__)
 
-PRICE_VERSION = "2026-12-04"  # bump whenever a rate below changes
+PRICE_VERSION = "2026-12-13"  # bump whenever a rate below changes
 
 _MTOK = Decimal(1_000_000)
 
@@ -41,6 +41,12 @@ MODEL_PRICES: dict[str, ModelPrice] = {
     "gemini-3.1-pro-preview": ModelPrice(Decimal("1.25"), Decimal("10")),
     "gemini-3.5-flash": ModelPrice(Decimal("0.30"), Decimal("2.50")),
     "gemini-3.5-flash-lite": ModelPrice(Decimal("0.10"), Decimal("0.40")),
+    # OpenRouter reports its own "vendor/model" ids; same rates as the vendor's direct price.
+    # shortcut: only the default OpenRouter models are listed; add any other OpenRouter id a tier uses,
+    # or switch to the per-call cost OpenRouter reports if the ledger must match its invoice exactly.
+    "anthropic/claude-opus-5": ModelPrice(Decimal("15"), Decimal("75")),
+    "openai/gpt-5-mini": ModelPrice(Decimal("0.25"), Decimal("2")),
+    "openai/gpt-5-nano": ModelPrice(Decimal("0.05"), Decimal("0.40")),
     # Self-hosted Ollama models cost nothing to call; tokens are still recorded, cost 0.
     "llama3.1:70b": ModelPrice(Decimal(0), Decimal(0)),
     "llama3.1:8b": ModelPrice(Decimal(0), Decimal(0)),

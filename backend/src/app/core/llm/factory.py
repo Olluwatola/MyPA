@@ -47,4 +47,14 @@ def build_llm_provider(tier: LlmTier, settings: LlmTierSettings) -> LlmProvider:
             provider_label="gemini",
         )
 
+    if provider_name == "openrouter":
+        # OpenRouter's OpenAI-compatible gateway — same adapter; model ids are "vendor/model".
+        model = getattr(settings, f"LLM_TIER_{tier_upper}_OPENROUTER_MODEL")
+        return OpenAiCompatibleLlmProvider(
+            base_url=settings.OPENROUTER_BASE_URL,
+            api_key=settings.OPENROUTER_API_KEY.get_secret_value(),
+            model=model,
+            provider_label="openrouter",
+        )
+
     raise ValueError(f"Unknown LLM provider '{provider_name}' for tier '{tier}'")

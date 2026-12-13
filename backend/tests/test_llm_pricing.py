@@ -17,6 +17,14 @@ class TestCostFor:
         # gemini-3.5-flash: $0.30 / 1M input, $2.50 / 1M output.
         assert cost_for("gemini-3.5-flash", prompt_tokens=1_000_000, completion_tokens=1_000_000) == Decimal("2.80")
 
+    def test_default_openrouter_models_are_priced(self):
+        # Every default OpenRouter tier model must be in the table, or its calls are logged at $0.
+        from src.app.core.config import LlmTierSettings
+
+        # Code defaults, not the local .env (which may name any model).
+        for tier in ("HIGH", "MEDIUM", "LOW"):
+            assert LlmTierSettings.model_fields[f"LLM_TIER_{tier}_OPENROUTER_MODEL"].default in MODEL_PRICES
+
     def test_zero_token_call_is_zero(self):
         assert cost_for("claude-opus-5", prompt_tokens=0, completion_tokens=0) == Decimal(0)
 
