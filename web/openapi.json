@@ -370,6 +370,7 @@
           "memory"
         ],
         "summary": "Write Memory Ingest",
+        "description": "The memories saved — an empty list when there was nothing worth keeping.",
         "operationId": "write_memory_ingest_api_v1_memory_ingest_post",
         "requestBody": {
           "content": {
@@ -387,7 +388,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MemoryExtractionRecordRead"
+                  "items": {
+                    "$ref": "#/components/schemas/MemoryExtractionRecordRead"
+                  },
+                  "type": "array",
+                  "title": "Response Write Memory Ingest Api V1 Memory Ingest Post"
                 }
               }
             }

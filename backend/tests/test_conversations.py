@@ -131,9 +131,11 @@ class TestWriteConversationMessage:
         on_sent.assert_awaited_once()
         publish.assert_awaited_once()
         assert publish.call_args.args[2] is message
-        q.pool.enqueue_job.assert_awaited_once_with(
-            "run_chat_reply", str(current_user_dict["id"]), str(conversation["id"])
-        )
+        reply, extraction = q.pool.enqueue_job.await_args_list
+        assert reply.args == ("run_chat_reply", str(current_user_dict["id"]), str(conversation["id"]))
+        # the in-app chat arms the same idle extraction timer Telegram does
+        assert extraction.args == ("run_conversation_extraction", str(conversation["id"]))
+        assert extraction.kwargs == {"_job_id": f"extract:{conversation['id']}", "_defer_by": 300}
         assert result is message
 
     @pytest.mark.asyncio

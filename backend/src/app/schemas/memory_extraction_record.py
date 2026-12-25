@@ -42,7 +42,7 @@ class ExtractedGoal(BaseModel):
 
 
 class ExtractedPreference(BaseModel):
-    """Persisted for Phase 2 — not read by anything in Phase 1."""
+    """A lasting preference; `load_preferences` puts `detail` into prompts."""
 
     category: str
     detail: str
@@ -76,6 +76,9 @@ class MemoryExtractionResult(BaseModel):
     `LlmProviderResponseFormat.schema_` passed into `run_with_validation_retry`."""
 
     summary: str
+    facts: list[str] = Field(
+        default_factory=list, description="Lasting facts worth remembering, one self-contained sentence each."
+    )
     entities: list[ExtractedEntity] = Field(default_factory=list)
     relationships: list[ExtractedRelationship] = Field(default_factory=list)
     goals: list[ExtractedGoal] = Field(default_factory=list)
@@ -112,8 +115,8 @@ class MemoryExtractionRecordBase(BaseModel):
 class MemoryExtractionRecordCreate(MemoryExtractionRecordBase):
     """Append-only — created internally by the extraction pipeline, never posted
     directly by a client. Reused for FastCRUD's Update/UpdateInternal/Delete generic
-    slots too (same trick as `TokenBlacklistUpdate`): nothing in this slice ever updates
-    or deletes a record."""
+    slots too (same trick as `TokenBlacklistUpdate`): the only update is the pipeline marking
+    a row superseded."""
 
 
 class MemoryExtractionRecordRead(TimestampSchema, MemoryExtractionRecordBase, UUIDSchema):

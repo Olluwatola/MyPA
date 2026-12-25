@@ -67,6 +67,8 @@ async def _run_pipeline(mock_db, source_type, origin):
         goals=[ExtractedGoal(title="Save money", confidence=0.9, evidence="I want to save")],
     )
     with (
+        patch(f"{EXTRACTION}.crud_users.get", new=AsyncMock(return_value=None)),
+        patch(f"{EXTRACTION}.search_similar_memories", new=AsyncMock(return_value=[])),
         patch(f"{EXTRACTION}.load_open_goals", new=AsyncMock(return_value=[])),
         patch(f"{EXTRACTION}.call_extraction_llm", new=AsyncMock(return_value=result)),
         patch(

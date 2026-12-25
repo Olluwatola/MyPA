@@ -1,6 +1,7 @@
 from .agent_run import AgentRun
 from .ai_access_audit import AiAccessAudit
 from .ai_decision_log import AiDecisionLog
+from .ai_redaction_audit import AiRedactionAudit
 from .briefing_correction import BriefingCorrection
 from .conversation import Conversation
 from .embedding import Embedding
@@ -24,6 +25,7 @@ __all__ = [
     "AgentRun",
     "AiAccessAudit",
     "AiDecisionLog",
+    "AiRedactionAudit",
     "BriefingCorrection",
     "Conversation",
     "Embedding",

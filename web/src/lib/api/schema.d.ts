@@ -191,7 +191,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Write Memory Ingest */
+        /**
+         * Write Memory Ingest
+         * @description The memories saved — an empty list when there was nothing worth keeping.
+         */
         post: operations["write_memory_ingest_api_v1_memory_ingest_post"];
         delete?: never;
         options?: never;
@@ -2287,7 +2290,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MemoryExtractionRecordRead"];
+                    "application/json": components["schemas"]["MemoryExtractionRecordRead"][];
                 };
             };
             /** @description Validation Error */

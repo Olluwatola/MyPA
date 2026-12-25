@@ -139,3 +139,4 @@ cython_debug/
 # Config files:
 src/.env
 
+memory_cleanup.txt

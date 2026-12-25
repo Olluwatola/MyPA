@@ -1,8 +1,9 @@
 import os
+import re
 from enum import Enum
 
 from dotenv import load_dotenv
-from pydantic import SecretStr, computed_field
+from pydantic import SecretStr, computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -168,6 +169,21 @@ class GooglePubSubSettings(BaseSettings):
     GOOGLE_PUBSUB_TOPIC: str = ""
     GOOGLE_PUBSUB_SUBSCRIPTION: str = ""
 
+    # Without this a failed check would print the whole input, secrets included.
+    model_config = SettingsConfigDict(hide_input_in_errors=True)
+
+    @model_validator(mode="after")
+    def check_pubsub_paths(self) -> "GooglePubSubSettings":
+        """Each value is empty or a full resource path, and both are set or neither. The error names
+        the variable and the expected shape, never the value."""
+        for name, kind in (("GOOGLE_PUBSUB_TOPIC", "topics"), ("GOOGLE_PUBSUB_SUBSCRIPTION", "subscriptions")):
+            value = getattr(self, name)
+            if value and not re.fullmatch(rf"projects/[^/]+/{kind}/[^/]+", value):
+                raise ValueError(f"{name} must be empty or a full path: projects/<project-id>/{kind}/<name>")
+        if bool(self.GOOGLE_PUBSUB_TOPIC) != bool(self.GOOGLE_PUBSUB_SUBSCRIPTION):
+            raise ValueError("Set both GOOGLE_PUBSUB_TOPIC and GOOGLE_PUBSUB_SUBSCRIPTION, or neither.")
+        return self
+
 
 class LlmTierSettings(BaseSettings):
     """Tier = a quality/cost band (high/medium/low), not a specific provider. Each tier
@@ -229,6 +245,9 @@ class MemorySettings(BaseSettings):
     #                                 swap to a different dimension needs a new migration too.
     CONFIDENCE_THRESHOLD: float = 0.7  # decided 2026-08-28, added to code for the first time here.
     MEMORY_RETRIEVAL_TOP_K: int = 5  # no PRD spec — reasonable default, tune later.
+    # Memories further than this (cosine distance) from the query are not retrieved. Picked from
+    # `src/scripts/eval_samples.py` (all-MiniLM-L6-v2): wanted matches 0.39-0.77, unrelated 0.81+.
+    MEMORY_MAX_COSINE_DISTANCE: float = 0.8
     # Upper bound on the characters of one extraction input; longer content is trimmed from the
     # start, keeping the most recent tail (engine-1 fix 1). ~3k tokens — headroom for a batched
     # conversation or a long email without blowing the model's useful window. Still one call.
@@ -299,6 +318,8 @@ class ChatAgentSettings(BaseSettings):
     CHAT_EXTRACTION_IDLE_SECONDS: int = 300
     CHAT_EXTRACTION_MAX_MESSAGES: int = 30
     CHAT_EXTRACTION_MAX_SESSION_SECONDS: int = 3600
+    # Already-extracted turns sent with each pass as context only.
+    CHAT_EXTRACTION_OVERLAP_MESSAGES: int = 6
 
 
 class BriefingSettings(BaseSettings):
@@ -427,6 +448,7 @@ class Settings(
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
 

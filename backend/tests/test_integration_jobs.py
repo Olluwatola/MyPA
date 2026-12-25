@@ -18,6 +18,7 @@ from uuid6 import uuid7
 
 from src.app.core.integrations import jobs
 from src.app.core.integrations.gmail import GmailHistoryExpiredError
+from src.app.core.llm.extraction import ExtractionOutcome
 
 MODULE = "src.app.core.integrations.jobs"
 
@@ -67,6 +68,23 @@ def make_connection_row(**overrides) -> SimpleNamespace:
 # unpatched call would hit the real dedup module against a bare Mock(spec=AsyncSession).
 # `with (...)` context-manager groups can't unpack a tuple of patches, so each call site
 # below repeats the pair of lines rather than sharing this as a helper.
+
+
+def _outcome(*records):
+    return ExtractionOutcome(records=list(records))
+
+
+@pytest.fixture(autouse=True)
+def audit_rows():
+    """The two audit writes around each ingested item, and a configured Pub/Sub subscription."""
+    with (
+        patch(f"{MODULE}.crud_ai_access_audits") as access,
+        patch(f"{MODULE}.crud_ai_decision_logs") as decision,
+        patch.object(jobs.settings, "GOOGLE_PUBSUB_SUBSCRIPTION", "projects/p/subscriptions/s"),
+    ):
+        access.create = AsyncMock()
+        decision.create = AsyncMock()
+        yield SimpleNamespace(access=access, decision=decision)
 
 
 class TestPullGmailPubsubNotifications:
@@ -183,7 +201,7 @@ class TestProcessGmailNotification:
             patch(f"{MODULE}.gmail_list_history", new=AsyncMock(return_value=history_entries)),
             patch(f"{MODULE}.gmail_get_message", new=AsyncMock(side_effect=lambda token, mid: messages_by_id[mid])),
             patch(
-                f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value={"id": uuid7()})
+                f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value=_outcome({"id": uuid7()}))
             ) as mock_pipeline,
             patch(f"{MODULE}.is_item_unchanged", new=AsyncMock(return_value=(False, None))),
             patch(f"{MODULE}.mark_item_synced", new=AsyncMock()),
@@ -211,7 +229,7 @@ class TestProcessGmailNotification:
             patch(f"{MODULE}.gmail_list_messages", new=AsyncMock(return_value=[{"id": "m9"}])) as mock_list_messages,
             patch(f"{MODULE}.gmail_get_message", new=AsyncMock(return_value={"id": "m9", "labelIds": ["IMPORTANT"]})),
             patch(
-                f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value={"id": uuid7()})
+                f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value=_outcome({"id": uuid7()}))
             ) as mock_pipeline,
             patch(f"{MODULE}.is_item_unchanged", new=AsyncMock(return_value=(False, None))),
             patch(f"{MODULE}.mark_item_synced", new=AsyncMock()),
@@ -260,7 +278,7 @@ class TestProcessGmailNotification:
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="access-token")),
             patch(f"{MODULE}.gmail_list_history", new=AsyncMock(return_value=history_entries)),
             patch(f"{MODULE}.gmail_get_message", new=AsyncMock(return_value={"id": "m1", "labelIds": ["STARRED"]})),
-            patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value={"id": record_id})),
+            patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value=_outcome({"id": record_id}))),
             patch(f"{MODULE}.is_item_unchanged", new=AsyncMock(return_value=(False, existing_row))),
             patch(f"{MODULE}.mark_item_synced", new=AsyncMock()) as mock_mark_synced,
         ):
@@ -319,7 +337,7 @@ class TestProcessCalendarWebhook:
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="access-token")),
             patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=events)) as mock_list_events,
             patch(
-                f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value={"id": uuid7()})
+                f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value=_outcome({"id": uuid7()}))
             ) as mock_pipeline,
             patch(f"{MODULE}.is_item_unchanged", new=AsyncMock(return_value=(False, None))),
             patch(f"{MODULE}.mark_item_synced", new=AsyncMock()),
@@ -367,7 +385,7 @@ class TestProcessCalendarWebhook:
             patch(f"{MODULE}.crud_integration_connections") as mock_crud,
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="access-token")),
             patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=events)),
-            patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value={"id": record_id})),
+            patch(f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value=_outcome({"id": record_id}))),
             patch(f"{MODULE}.is_item_unchanged", new=AsyncMock(return_value=(False, existing_row))),
             patch(f"{MODULE}.mark_item_synced", new=AsyncMock()) as mock_mark_synced,
         ):
@@ -393,7 +411,7 @@ class TestProcessCalendarWebhook:
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="access-token")),
             patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=events)),
             patch(
-                f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value={"id": uuid7()})
+                f"{MODULE}.run_memory_extraction_pipeline", new=AsyncMock(return_value=_outcome({"id": uuid7()}))
             ) as mock_pipeline,
             patch(f"{MODULE}.is_item_unchanged", new=AsyncMock()) as mock_is_unchanged,
             patch(f"{MODULE}.mark_item_synced", new=AsyncMock()) as mock_mark_synced,
@@ -460,7 +478,7 @@ class TestRunOnboardingIngestion:
             patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=[])),
             patch(
                 f"{MODULE}.run_memory_extraction_pipeline",
-                new=AsyncMock(side_effect=[{"summary": "s1", "id": record_id}, Exception("boom")]),
+                new=AsyncMock(side_effect=[_outcome({"summary": "s1", "id": record_id}), Exception("boom")]),
             ) as mock_pipeline,
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(
@@ -514,7 +532,7 @@ class TestRunOnboardingIngestion:
             ) as mock_memory_records_crud,
             patch(
                 f"{MODULE}.run_memory_extraction_pipeline",
-                new=AsyncMock(return_value={"summary": "s2", "id": record_id}),
+                new=AsyncMock(return_value=_outcome({"summary": "s2", "id": record_id})),
             ) as mock_pipeline,
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(
@@ -571,7 +589,7 @@ class TestRunOnboardingIngestion:
             patch(f"{MODULE}.crud_memory_extraction_records") as mock_memory_records_crud,
             patch(
                 f"{MODULE}.run_memory_extraction_pipeline",
-                new=AsyncMock(return_value={"summary": "fresh m2 summary", "id": fresh_record_id}),
+                new=AsyncMock(return_value=_outcome({"summary": "fresh m2 summary", "id": fresh_record_id})),
             ) as mock_pipeline,
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(
@@ -649,7 +667,7 @@ class TestRunOnboardingIngestion:
             patch(f"{MODULE}.mark_item_synced", new=AsyncMock()),
             patch(
                 f"{MODULE}.run_memory_extraction_pipeline",
-                new=AsyncMock(return_value={"summary": "s", "id": uuid7()}),
+                new=AsyncMock(return_value=_outcome({"summary": "s", "id": uuid7()})),
             ) as mock_pipeline,
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.synthesize_onboarding_goals", new=AsyncMock(return_value=([], 0, 3))),
@@ -808,7 +826,7 @@ class TestOnboardingSuggestionDedup:
             patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=[])),
             patch(
                 f"{MODULE}.run_memory_extraction_pipeline",
-                new=AsyncMock(return_value={"summary": "s1", "id": uuid7()}),
+                new=AsyncMock(return_value=_outcome({"summary": "s1", "id": uuid7()})),
             ),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(
@@ -820,7 +838,7 @@ class TestOnboardingSuggestionDedup:
             patch(f"{MODULE}.classify_goal_suggestions", new=AsyncMock(return_value=[fresh])) as mock_filter,
             patch(f"{MODULE}._write_synthesis_audit", new=AsyncMock()),
         ):
-            mock_conn_crud.get = AsyncMock(return_value={"id": uuid7()})
+            mock_conn_crud.get = AsyncMock(return_value=_outcome({"id": uuid7()}))
 
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(user_id))
 

@@ -27,3 +27,5 @@ class AiAccessAudit(Base, UUIDMixin, TimestampMixin):
     # The id of the source read (a conversation id for the extraction engine); nullable for a source
     # that has no single id. Last, because MappedAsDataclass requires defaulted columns after required ones.
     source_id: Mapped[uuid_pkg.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, default=None)
+    # The provider's own id (Gmail message, calendar event) for sources that have no UUID.
+    source_ref: Mapped[str | None] = mapped_column(String(1024), nullable=True, default=None)

@@ -28,19 +28,21 @@ class MemoryIngestRequest(BaseModel):
     content: Annotated[str, Field(min_length=1, examples=["Remind me to send the invoice to Acme by Friday."])]
 
 
-@router.post("/ingest", response_model=MemoryExtractionRecordRead, status_code=201)
+@router.post("/ingest", response_model=list[MemoryExtractionRecordRead], status_code=201)
 async def write_memory_ingest(
     payload: MemoryIngestRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(async_get_db)],
-) -> dict[str, Any]:
-    return await run_memory_extraction_pipeline(
+) -> list[dict[str, Any]]:
+    """The memories saved — an empty list when there was nothing worth keeping."""
+    outcome = await run_memory_extraction_pipeline(
         db=db,
         user_id=current_user["id"],
         source_type=payload.source_type,
         source_channel=payload.source_channel,
         content=payload.content,
     )
+    return outcome.records
 
 
 @router.get("", response_model=PaginatedListResponse[MemoryItemRead], status_code=200)
@@ -62,6 +64,7 @@ async def read_memory(
         sort_columns=["created_at", "id"],
         sort_orders=["desc", "desc"],
         user_id=current_user["id"],
+        superseded_at=None,  # replaced or retracted memories are hidden, not erased
     )
     return paginated_response(crud_data=crud_data, page=page, items_per_page=items_per_page)
 

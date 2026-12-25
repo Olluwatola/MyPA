@@ -51,12 +51,14 @@ class LlmService:
         response_format: LlmProviderResponseFormat | None = None,
         tools: list[ToolDefinition] | None = None,
         tool_choice: LlmToolChoice | None = None,
+        enforce_cap: bool = True,
     ) -> LlmCompletionResult:
         # `user_id` + `call_type` are required and keyword-only, so the type checker forces every
         # call site to attribute its usage — the gateway records one ledger row per real call here
         # (Feature 1.14), catching every retry with no per-site logic.
+        # `enforce_cap=False` finishes work already in progress; the spend is still recorded.
         cap = settings.LLM_DAILY_TOKEN_CAP
-        if cap > 0 and await _tokens_used_today(user_id) >= cap:
+        if enforce_cap and cap > 0 and await _tokens_used_today(user_id) >= cap:
             raise BudgetExceededError(f"user {user_id} reached the daily token cap ({cap})")
 
         provider = self._providers[tier]

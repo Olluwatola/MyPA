@@ -2,11 +2,13 @@
 
 Replaces the inline, per-turn extraction call in `telegram/jobs.py`: instead of one high-tier
 extraction LLM call on every chat message (a 6-message burst = 6 near-identical calls), a single
-batch call runs once the conversation goes quiet (idle) or hits a cap, over all the user turns
-added since the conversation's `extracted_through_seq` watermark.
+batch call runs once the conversation goes quiet (idle) or hits a cap, over the turns added since
+the conversation's `extracted_through_seq` watermark.
 
-Only **user** turns are extracted — assistant text and Notion clarification replies structurally
-can't carry the user's own commitments (same precedent the inline call already followed).
+Assistant turns and a few already-covered turns are sent as context ("yes, do that" means nothing on
+its own), but memories are only taken from what the **user** said in the new turns. Notion
+clarification conversations are never extracted. Input is never cut mid-backlog: a pass takes the
+new turns that fit, and the watermark advances only past those.
 
 **The debounce cadence and the ARQ re-enqueue it relies on.** On every stored turn
 `process_telegram_message` enqueues this job with the deterministic base id `extract:{cid}` and
@@ -43,7 +45,8 @@ from ...schemas.item_origin import ItemOrigin
 from ...schemas.message import MessageRead
 from ..config import settings
 from ..db.database import local_session
-from ..llm.extraction import EXTRACTION_PROMPT_VERSION, run_memory_extraction_pipeline
+from ..llm.extraction import EXTRACTION_PROMPT_VERSION, ExtractionOutcome, run_memory_extraction_pipeline
+from ..llm.service import BudgetExceededError
 from ..logger import logging
 
 logger = logging.getLogger(__name__)
@@ -63,22 +66,18 @@ def _redefer_job_id(conversation: dict[str, Any]) -> str:
     return f"extract:{conversation['id']}:wait:{int(conversation['last_activity_at'].timestamp())}"
 
 
-async def _load_unextracted_user_turns(db: AsyncSession, conversation: dict[str, Any]) -> list[dict[str, Any]]:
-    """The conversation's `role='user'`, `type='text'` turns with `seq` past the watermark, oldest
-    first, capped at `CHAT_EXTRACTION_MAX_MESSAGES` — that cap doubles as the per-call batch size, so
-    a backlog larger than the cap is drained over successive runs (each advances the watermark)."""
-    filters: dict[str, Any] = {}
-    if conversation["extracted_through_seq"] is not None:
-        filters["seq__gt"] = conversation["extracted_through_seq"]
+async def _load_turns(
+    db: AsyncSession, conversation: dict[str, Any], *, order: str, limit: int, **filters: Any
+) -> list[dict[str, Any]]:
     result = await crud_messages.get_multi(
         db=db,
         conversation_id=conversation["id"],
         user_id=conversation["user_id"],
-        role="user",
+        role__in=["user", "assistant"],
         type="text",
         sort_columns="seq",
-        sort_orders="asc",
-        limit=settings.CHAT_EXTRACTION_MAX_MESSAGES,
+        sort_orders=order,
+        limit=limit,
         schema_to_select=MessageRead,
         return_total_count=False,
         **filters,
@@ -86,65 +85,134 @@ async def _load_unextracted_user_turns(db: AsyncSession, conversation: dict[str,
     return result["data"]  # type: ignore[no-any-return]
 
 
+async def _load_unextracted_turns(db: AsyncSession, conversation: dict[str, Any]) -> list[dict[str, Any]]:
+    """The conversation's text turns past the watermark, oldest first, capped at
+    `CHAT_EXTRACTION_MAX_MESSAGES` — that cap doubles as the per-call batch size, so a backlog larger
+    than the cap is drained over successive runs (each advances the watermark)."""
+    watermark = conversation["extracted_through_seq"]
+    filters = {} if watermark is None else {"seq__gt": watermark}
+    return await _load_turns(db, conversation, order="asc", limit=settings.CHAT_EXTRACTION_MAX_MESSAGES, **filters)
+
+
+async def _load_context_turns(db: AsyncSession, conversation: dict[str, Any]) -> list[dict[str, Any]]:
+    """The last few already-covered turns, oldest first."""
+    watermark = conversation["extracted_through_seq"]
+    if watermark is None:
+        return []
+    turns = await _load_turns(
+        db, conversation, order="desc", limit=settings.CHAT_EXTRACTION_OVERLAP_MESSAGES, seq__lte=watermark
+    )
+    return turns[::-1]
+
+
+def format_chat_input(context: list[dict[str, Any]], new: list[dict[str, Any]]) -> str:
+    def lines(turns: list[dict[str, Any]]) -> str:
+        return "\n".join(f"{turn['role']}: {turn['content']}" for turn in turns)
+
+    parts = []
+    if context:
+        parts.append(
+            "Already processed — use only to understand the new turns, extract nothing from these:\n" + lines(context)
+        )
+    parts.append("New turns — extract only from what the user said here:\n" + lines(new))
+    return "\n\n".join(parts)
+
+
+def _fit_batch(context: list[dict[str, Any]], turns: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    """(input text, the new turns it covers) within the extraction budget. Context gives way first;
+    only a single turn that is too big on its own is cut, keeping its end."""
+    budget = settings.EXTRACTION_MAX_INPUT_CHARS
+    while context and len(format_chat_input(context, [])) > budget // 2:
+        context = context[1:]
+    taken = len(turns)
+    while taken > 1 and len(format_chat_input(context, turns[:taken])) > budget:
+        taken -= 1
+    batch = turns[:taken]
+    content = format_chat_input(context, batch)
+    excess = len(content) - budget
+    if excess > 0:
+        content = format_chat_input([], batch)
+        excess = len(content) - budget
+        if excess > 0:
+            content = format_chat_input([], [{**batch[0], "content": batch[0]["content"][excess:]}])
+    return content, batch
+
+
 def _should_extract_now(conversation: dict[str, Any], turns: list[dict[str, Any]], now: datetime) -> bool:
     """Extract when the chat has gone quiet, or when a cap forces it so a non-stop chat still gets
-    extracted: the batch is full, or its oldest unextracted turn has aged out of the session window."""
+    extracted: the batch is full, or its oldest unextracted user turn has aged out of the session window."""
     if len(turns) >= settings.CHAT_EXTRACTION_MAX_MESSAGES:
         return True
-    if (now - turns[0]["created_at"]).total_seconds() >= settings.CHAT_EXTRACTION_MAX_SESSION_SECONDS:
+    oldest = next(turn for turn in turns if turn["role"] == "user")
+    if (now - oldest["created_at"]).total_seconds() >= settings.CHAT_EXTRACTION_MAX_SESSION_SECONDS:
         return True
     return bool((now - conversation["last_activity_at"]).total_seconds() >= settings.CHAT_EXTRACTION_IDLE_SECONDS)
 
 
+async def _advance(db: AsyncSession, conversation: dict[str, Any], seq: int) -> None:
+    await crud_conversations.update(db=db, object={"extracted_through_seq": seq}, id=conversation["id"])
+
+
 async def _extract_and_advance(db: AsyncSession, conversation: dict[str, Any], turns: list[dict[str, Any]]) -> None:
-    latest = turns[-1]
-    content = "\n\n".join(turn["content"] for turn in turns)
-    record = await run_memory_extraction_pipeline(
-        db=db,
-        user_id=conversation["user_id"],
-        source_type="conversation",
-        source_channel=latest["channel"],
-        content=content,
-        embed=True,
-        origin=ItemOrigin(
-            kind="conversation",
-            ref=str(conversation["id"]),
-            label=conversation["title"],
-            occurred_at=latest["created_at"],
-            url=f"/chat?c={conversation['id']}",
-            message_id=latest["id"],
-        ),
-    )
+    content, batch = _fit_batch(await _load_context_turns(db, conversation), turns)
+    latest = next((turn for turn in reversed(batch) if turn["role"] == "user"), None)
+    if latest is None:  # only assistant text fitted: nothing of the user's to extract
+        await _advance(db, conversation, batch[-1]["seq"])
+        return
+
+    try:
+        outcome = await run_memory_extraction_pipeline(
+            db=db,
+            user_id=conversation["user_id"],
+            source_type="conversation",
+            source_channel=latest["channel"],
+            content=content,
+            embed=True,
+            origin=ItemOrigin(
+                kind="conversation",
+                ref=str(conversation["id"]),
+                label=conversation["title"],
+                occurred_at=latest["created_at"],
+                url=f"/chat?c={conversation['id']}",
+                message_id=latest["id"],
+            ),
+        )
+    except BudgetExceededError:
+        # The watermark holds, so the sweep retries and it runs once the cap resets.
+        logger.info(f"Daily token cap reached; extraction deferred for conversation {conversation['id']}.")
+        return
+
     # Advance the watermark only after the pipeline committed its writes — an at-least-once contract:
-    # a crash before this re-extracts the same turns next run, and the pipeline's own near-duplicate
-    # dedup (source_type="conversation") keeps that from creating dupes.
-    await crud_conversations.update(db=db, object={"extracted_through_seq": latest["seq"]}, id=conversation["id"])
-    await _write_audit_trail(db, conversation, turns, record)
+    # a crash before this re-extracts the same turns next run, and the judging call plus the
+    # task/goal near-duplicate dedup keep that from creating dupes.
+    await _advance(db, conversation, batch[-1]["seq"])
+    await _write_audit_trail(db, conversation, batch, outcome)
     logger.info(
-        f"Conversation extraction ran for {conversation['id']}: {len(turns)} turns, through seq {latest['seq']}."
+        f"Conversation extraction ran for {conversation['id']}: {len(batch)} turns, through seq {batch[-1]['seq']}."
     )
 
 
 async def _write_audit_trail(
-    db: AsyncSession, conversation: dict[str, Any], turns: list[dict[str, Any]], record: dict[str, Any]
+    db: AsyncSession, conversation: dict[str, Any], turns: list[dict[str, Any]], outcome: ExtractionOutcome
 ) -> None:
     """The two logging services this engine owns (CLAUDE.md four-services mandate), both metadata-only:
-    an `ai_decision_log` row (what the engine did — prompt version, turns, candidate counts) and an
-    `ai_access_audit` row (what it read — this user's conversation, for extraction). No content."""
+    an `ai_decision_log` row (what the engine did — prompt version, turns, counts, superseded ids) and
+    an `ai_access_audit` row (what it read — this user's conversation, for extraction). No content."""
     await crud_ai_decision_logs.create(
         db=db,
         object=AiDecisionLogCreateInternal(
             user_id=conversation["user_id"],
             conversation_id=conversation["id"],
             prompt_version=EXTRACTION_PROMPT_VERSION,
-            steps=1,  # one batch extraction call (the agent-run "steps" field reused for this engine)
+            steps=2 if outcome.judged else 1,  # extraction call, plus the judging call when it ran
             verified=False,  # extraction has no verify pass
             tools=[
                 {
                     "engine": "extraction",
                     "turns": len(turns),
-                    "tasks_found": len(record["tasks"]),
-                    "goals_found": len(record["goals"]),
+                    **outcome.audit_counts(),
+                    **outcome.verdicts,
+                    "superseded_ids": outcome.superseded_ids,
                 }
             ],
         ),
@@ -162,7 +230,7 @@ async def _write_audit_trail(
 
 
 async def run_conversation_extraction(ctx: dict[str, Any], conversation_id: str) -> None:
-    """Batch-extract the user turns added to one conversation since its `extracted_through_seq`
+    """Batch-extract the turns added to one conversation since its `extracted_through_seq`
     watermark in a single extraction call, once the cadence gate says it's time; otherwise re-defer."""
     conv_uuid = uuid_pkg.UUID(conversation_id)
     async with local_session() as db:
@@ -172,8 +240,11 @@ async def run_conversation_extraction(ctx: dict[str, Any], conversation_id: str)
             # commitments — never extracted (fold #6, same precedent as assistant text).
             return
 
-        turns = await _load_unextracted_user_turns(db, conversation)
-        if not turns:
+        turns = await _load_unextracted_turns(db, conversation)
+        if not any(turn["role"] == "user" for turn in turns):
+            # A full batch of assistant text would otherwise hide the user turns after it for good.
+            if len(turns) >= settings.CHAT_EXTRACTION_MAX_MESSAGES:
+                await _advance(db, conversation, turns[-1]["seq"])
             return
 
         now = datetime.now(UTC)

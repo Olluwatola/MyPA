@@ -94,15 +94,18 @@ async def gmail_get_message(access_token: str, message_id: str) -> dict[str, Any
 
 
 async def gmail_list_history(access_token: str, start_history_id: str) -> list[dict[str, Any]]:
-    response = await _get(
-        access_token, "/history", params={"startHistoryId": start_history_id, "historyTypes": "messageAdded"}
-    )
-    if response.status_code == 404:
-        raise GmailHistoryExpiredError(f"History ID {start_history_id} has expired (>~1 week retention).")
-    response.raise_for_status()
-    data: dict[str, Any] = response.json()
-    history: list[dict[str, Any]] = data.get("history", [])
-    return history
+    params = {"startHistoryId": start_history_id, "historyTypes": "messageAdded"}
+    history: list[dict[str, Any]] = []
+    while True:  # every page — the caller advances its position past the whole delta
+        response = await _get(access_token, "/history", params=params)
+        if response.status_code == 404:
+            raise GmailHistoryExpiredError(f"History ID {start_history_id} has expired (>~1 week retention).")
+        response.raise_for_status()
+        data: dict[str, Any] = response.json()
+        history.extend(data.get("history", []))
+        if not data.get("nextPageToken"):
+            return history
+        params = {**params, "pageToken": data["nextPageToken"]}
 
 
 def message_matches_ingestion_labels(message: dict[str, Any]) -> bool:

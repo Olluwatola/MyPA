@@ -6,18 +6,24 @@ real task and goal creation, so it warrants the best-available tier by default.
 """
 
 import uuid as uuid_pkg
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...crud.crud_embeddings import crud_embeddings
 from ...crud.crud_goals import crud_goals
 from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
 from ...crud.crud_tasks import crud_tasks
+from ...crud.crud_users import crud_users
+from ...models.memory_extraction_record import MemoryExtractionRecord
 from ...schemas.embedding import EmbeddingCreate
 from ...schemas.goal import GoalCreateInternal
 from ...schemas.item_origin import ItemOrigin
 from ...schemas.memory_extraction_record import (
+    ExtractedPreference,
     MemoryExtractionRecordCreate,
     MemoryExtractionRecordRead,
     MemoryExtractionResult,
@@ -27,9 +33,13 @@ from ..config import settings
 from ..goals.context import format_goals_for_prompt, load_open_goals, resolve_goal_link
 from ..items.dedup import goal_dedup_spec, resolve_candidates, task_dedup_spec
 from ..logger import logging
+from ..privacy.audit import record_pass, record_reinsertion
+from ..privacy.redact import Redactor
 from . import service
 from .embedding_model import embed_text
+from .memory_judge import judge_memories
 from .provider import LlmMessage, LlmProviderResponseFormat
+from .retrieval import search_similar_memories
 from .validation_retry import run_with_validation_retry
 
 logger = logging.getLogger(__name__)
@@ -38,7 +48,7 @@ logger = logging.getLogger(__name__)
 # extraction schema, or the pipeline's promotion rules change meaningfully, so every stored
 # `memory_extraction_record` (and the engine's ai_decision_log row) traces to the exact behaviour
 # that produced it. Mirrors AGENT_PROMPT_VERSION in core/llm/chat.py.
-EXTRACTION_PROMPT_VERSION = "extraction@2"
+EXTRACTION_PROMPT_VERSION = "extraction@3"
 
 # Goals are auto-created only from chat and email — never calendar (decisions-log.md
 # 2026-09-24), and never from `POST /memory/ingest` with `source_type="notion"` (Notion
@@ -46,16 +56,27 @@ EXTRACTION_PROMPT_VERSION = "extraction@2"
 GOAL_SOURCE_TYPES = ("conversation", "email")
 
 SYSTEM_PROMPT = (
-    "You extract structured memory from a single piece of user content for a personal "
-    "assistant app. Score each candidate task's confidence honestly — reserve high confidence "
-    "(>= 0.7) for unambiguous commitments with a clear owner/due date; use lower confidence for "
-    "vague or possibly-not-actionable mentions. Score each goal's confidence the same honest way — "
-    "reserve >= 0.7 for a clearly stated, lasting aim the user holds, not a passing remark; set a "
-    "goal's target_date only if a real date is stated. If the user's open goals are listed, do not "
-    "extract a goal that is already on that list, and for each task set goal_ref to the number of "
-    "the listed goal it clearly serves, with an honest goal_link_confidence; leave both empty if "
-    "you're unsure, and never refer to a goal that isn't listed. For each task and goal, set evidence to "
-    "the shortest verbatim phrase from the content that makes it one (200 characters at most)."
+    "You extract structured memory from one piece of content for the user's personal assistant app. "
+    "Keep only what is worth remembering later. Returning nothing is normal and correct.\n"
+    "- preferences: a lasting statement by the user about how they like things or want the assistant to "
+    "behave ('no meetings before 10', 'keep briefings short'). Only from what the user said themselves in a "
+    "chat, never from email, calendar or assistant text.\n"
+    "- facts: a lasting fact about the user's life or the people in it ('the user's sister lives in Leeds', "
+    "'the user is allergic to nuts', 'the user's flight is confirmed for 5 January'), one self-contained "
+    "sentence each. Never repeat a preference or a task as a fact.\n"
+    "- Not memories: greetings, thanks, questions, moods ('I'm tired today'), one-off requests about the "
+    "current conversation, marketing, sign-in codes, automated notices, and anything the assistant said. "
+    "Commitments are tasks or goals, not facts.\n"
+    "- If part of the content is marked as already processed, use it only to understand the new part: extract "
+    "nothing from it, and only from what the user said in the new part.\n"
+    "Score each candidate task's confidence honestly: reserve high confidence (>= 0.7) for unambiguous "
+    "commitments with a clear owner or due date; use lower confidence for vague or possibly-not-actionable "
+    "mentions. Score each goal's confidence the same honest way: reserve >= 0.7 for a clearly stated, lasting "
+    "aim the user holds, not a passing remark; set a goal's target_date only if a real date is stated. If the "
+    "user's open goals are listed, do not extract a goal that is already on that list, and for each task set "
+    "goal_ref to the number of the listed goal it clearly serves, with an honest goal_link_confidence; leave "
+    "both empty if you're unsure, and never refer to a goal that isn't listed. For each task and goal, set "
+    "evidence to the shortest verbatim phrase from the content that makes it one (200 characters at most)."
 )
 
 EXTRACTION_RESPONSE_FORMAT = LlmProviderResponseFormat(
@@ -64,24 +85,66 @@ EXTRACTION_RESPONSE_FORMAT = LlmProviderResponseFormat(
 )
 
 
+@dataclass
+class ExtractionOutcome:
+    """What one pipeline run saved and did — the caller's audit rows are built from this."""
+
+    records: list[dict[str, Any]] = field(default_factory=list)  # empty when nothing was worth keeping
+    facts: int = 0
+    preferences: int = 0
+    tasks: int = 0
+    goals: int = 0
+    verdicts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(("add", "update", "delete", "none"), 0))
+    superseded_ids: list[str] = field(default_factory=list)
+    judged: bool = False
+
+    def audit_counts(self) -> dict[str, int]:
+        """Counts only, for `ai_decision_log`."""
+        return {
+            "facts_found": self.facts,
+            "preferences_found": self.preferences,
+            "tasks_found": self.tasks,
+            "goals_found": self.goals,
+        }
+
+
 async def call_extraction_llm(
-    user_id: uuid_pkg.UUID, content: str, open_goals: list[dict[str, Any]]
+    user_id: uuid_pkg.UUID,
+    content: str,
+    open_goals: list[dict[str, Any]],
+    *,
+    redactor: Redactor | None = None,
+    source_type: str = "conversation",
 ) -> MemoryExtractionResult:
+    """The content (and goal titles) go out de-identified; real values are back in every string of the
+    returned result."""
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
+    redactor = redactor or Redactor()
     if open_goals:
         content = f"{content}\n\nThe user's open goals:\n{format_goals_for_prompt(open_goals)}"
-    return await run_with_validation_retry(
+    masked = redactor.redact(content)
+    await record_pass(redactor, masked, user_id=user_id, call_type="extraction", source_type=source_type)
+
+    system = f"{SYSTEM_PROMPT}\nThis content is from: {source_type}."
+    system += " Text like <<PERSON_1>> stands for a hidden value: copy it exactly."
+    if redactor.own_tokens:
+        system += f" The user themselves is {', '.join(redactor.own_tokens)}."
+
+    result = await run_with_validation_retry(
         llm_service=service.llm_service,
         tier="high",
         messages=[
-            LlmMessage(role="system", content=SYSTEM_PROMPT),
-            LlmMessage(role="user", content=content),
+            LlmMessage(role="system", content=system),
+            LlmMessage(role="user", content=masked),
         ],
         response_format=EXTRACTION_RESPONSE_FORMAT,
         validate=MemoryExtractionResult.model_validate_json,
         user_id=user_id,
         call_type="extraction",
     )
+    restored = MemoryExtractionResult.model_validate(redactor.restore_deep(result.model_dump()))
+    await record_reinsertion(redactor, user_id=user_id, call_type="extraction", source_type=source_type)
+    return restored
 
 
 async def run_memory_extraction_pipeline(
@@ -92,17 +155,23 @@ async def run_memory_extraction_pipeline(
     content: str,
     embed: bool = True,
     origin: ItemOrigin | None = None,
-) -> dict[str, Any]:
-    """`embed=False` skips the embedding step — used by calendar ingestion (no similarity
-    search need for event content, see decisions-log.md). Every existing call site is
-    unchanged by this default; only `process_calendar_webhook` passes `embed=False`.
+) -> ExtractionOutcome:
+    """Saves zero, one or many memory rows.
+
+    Chat: one row per fact or preference (each retrievable, replaceable and deletable alone), judged
+    against what is already stored, plus one row holding any task/goal candidates. Email and Notion:
+    one row, only if there is a task, goal or fact. Calendar: always one row (the briefing and
+    onboarding read the line), with a vector only if it has a task, goal or fact.
+
+    `embed=False` skips the embedding step — used by steady-state calendar ingestion (no similarity
+    search need for event content, see decisions-log.md).
 
     `origin` (1.17) is the source each created task/goal points back to; each gets a copy with that
     candidate's own evidence quote and confidence. A near-duplicate that only fills an existing item's
     blanks never touches its origin (`origin` isn't a dedup fillable field), so the first source wins."""
     # Trim overlong input from the START, keeping the most recent tail (engine-1 fix 1 / N-52): a
-    # batched conversation or a long email can exceed the model's useful window, and the recent end
-    # carries the live commitments. Still one call — only the input is bounded.
+    # long email can exceed the model's useful window, and the recent end carries the live
+    # commitments. The chat pass stays within the budget itself (core/memory/extraction_jobs.py).
     if len(content) > settings.EXTRACTION_MAX_INPUT_CHARS:
         logger.info(
             f"Extraction input trimmed from {len(content)} to {settings.EXTRACTION_MAX_INPUT_CHARS} chars "
@@ -112,7 +181,14 @@ async def run_memory_extraction_pipeline(
 
     # Loaded before the call: the prompt lists them so the AI can link a task to one.
     open_goals = await load_open_goals(db, user_id)
-    result = await call_extraction_llm(user_id, content, open_goals)
+    user = await crud_users.get(db=db, id=user_id)
+    own_name = f"{user.get('first_name') or ''} {user.get('last_name') or ''}".strip() if user else None
+    redactor = Redactor(own_name)
+    result = await call_extraction_llm(user_id, content, open_goals, redactor=redactor, source_type=source_type)
+    # Preferences go into system prompts, so only the user's own chat may set one: email and event
+    # text is other people's.
+    if source_type != "conversation":
+        result.preferences = []
     if source_type == "notion":  # raw Notion text is never persisted, not even as a quote
         for task in result.tasks:
             task.evidence = None
@@ -124,35 +200,64 @@ async def run_memory_extraction_pipeline(
     for candidate in result.tasks:
         candidate.goal_id = resolve_goal_link(candidate.goal_ref, candidate.goal_link_confidence, open_goals)
 
+    facts = list(dict.fromkeys(fact.strip() for fact in result.facts if fact.strip()))
+    preferences = list({p.detail.strip(): p for p in result.preferences if p.detail.strip()}.values())
+    outcome = ExtractionOutcome(
+        facts=len(facts), preferences=len(preferences), tasks=len(result.tasks), goals=len(result.goals)
+    )
+
+    # (text, preference or None) for each chat memory, then what to do with each.
+    items: list[tuple[str, ExtractedPreference | None]] = []
+    if source_type == "conversation":
+        items = [(fact, None) for fact in facts]
+        items += [(p.detail.strip(), p) for p in preferences if p.detail.strip() not in facts]
+    verdicts = await _judge(db, user_id, [text for text, _ in items], redactor, outcome)
+
     # One transaction for every write below (all `commit=False`, one `db.commit()` at the
     # end) — otherwise a failure partway through (e.g. the 2nd of 3 task creates) would
     # leave earlier writes permanently committed while the caller sees the call as failed.
     try:
-        record = await crud_memory_extraction_records.create(
-            db=db,
-            object=MemoryExtractionRecordCreate(
-                user_id=user_id,
-                source_type=source_type,  # type: ignore[arg-type]
-                source_channel=source_channel,  # type: ignore[arg-type]
+        for (text, preference), (action, old_id) in zip(items, verdicts, strict=True):
+            outcome.verdicts[action] += 1
+            new_id = None
+            if action in ("add", "update"):
+                row = await _create_record(
+                    db,
+                    user_id,
+                    source_type,
+                    source_channel,
+                    summary=text,
+                    embed=embed,
+                    preferences=[preference] if preference else [],
+                )
+                outcome.records.append(row)
+                new_id = row["id"]
+            if old_id is not None:
+                await db.execute(
+                    update(MemoryExtractionRecord)
+                    .where(MemoryExtractionRecord.id == old_id, MemoryExtractionRecord.user_id == user_id)
+                    .values(superseded_at=datetime.now(UTC), superseded_by=new_id)
+                )
+                outcome.superseded_ids.append(str(old_id))
+
+        record_id = None
+        has_content = bool(result.tasks or result.goals or facts)
+        holds_row = bool(result.tasks or result.goals) if source_type == "conversation" else has_content
+        if holds_row or source_type == "calendar":
+            record = await _create_record(
+                db,
+                user_id,
+                source_type,
+                source_channel,
                 summary=result.summary,
+                embed=embed and has_content,
                 entities=result.entities,
                 relationships=result.relationships,
                 goals=result.goals,
-                preferences=result.preferences,
                 tasks=result.tasks,
-                prompt_version=EXTRACTION_PROMPT_VERSION,
-            ),
-            schema_to_select=MemoryExtractionRecordRead,
-            commit=False,
-        )
-
-        if embed:
-            embedding_vector = await embed_text(result.summary)
-            await crud_embeddings.create(
-                db=db,
-                object=EmbeddingCreate(memory_record_id=record["id"], embedding=embedding_vector),
-                commit=False,
             )
+            outcome.records.insert(0, record)
+            record_id = record["id"]
 
         # Low/medium-confidence candidates are not silently dropped or auto-created — they
         # stay only in the persisted record's `tasks`/`goals` JSONB above; nothing promotes
@@ -174,7 +279,7 @@ async def run_memory_extraction_pipeline(
                         horizon=goal.horizon,
                         target_date=goal.target_date,
                         source=source_type,  # type: ignore[arg-type]
-                        memory_record_id=record["id"],
+                        memory_record_id=record_id,
                         origin=_candidate_origin(origin, goal.evidence, goal.confidence),
                     ),
                     commit=False,
@@ -193,7 +298,7 @@ async def run_memory_extraction_pipeline(
                     urgency=candidate.urgency,
                     effort_level=candidate.effort_level,
                     source=source_type,  # type: ignore[arg-type]
-                    memory_record_id=record["id"],
+                    memory_record_id=record_id,
                     # An AI link never sets goal_id_manually_set — only a user choice is sticky.
                     goal_id=candidate.goal_id,
                     origin=_candidate_origin(origin, candidate.evidence, candidate.confidence),
@@ -208,11 +313,65 @@ async def run_memory_extraction_pipeline(
     await db.commit()
     goal_links = sum(1 for candidate in result.tasks if candidate.goal_id is not None)
     logger.info(
-        f"Extraction pipeline ran for user {user_id}: source={source_type}, "
+        f"Extraction pipeline ran for user {user_id}: source={source_type}, saved {len(outcome.records)} memories, "
         f"tasks {len(resolved_tasks)}/{len(result.tasks)} promoted, "
         f"goals {goals_promoted}/{len(result.goals)} promoted, goal_links={goal_links}."
     )
-    return record
+    return outcome
+
+
+async def _judge(
+    db: AsyncSession,
+    user_id: uuid_pkg.UUID,
+    texts: list[str],
+    redactor: Redactor,
+    outcome: ExtractionOutcome,
+) -> list[tuple[str, uuid_pkg.UUID | None]]:
+    """(action, id of the memory it replaces or retracts) per new memory. One call for the whole pass,
+    made only when something similar is already stored; everything else is an `add`."""
+    verdicts: list[tuple[str, uuid_pkg.UUID | None]] = [("add", None)] * len(texts)
+    similar = [await search_similar_memories(db, user_id, text, replaceable_only=True) for text in texts]
+    asked = [i for i, found in enumerate(similar) if found]
+    if not asked:
+        return verdicts
+    outcome.judged = True
+    judged = await judge_memories(user_id, [(texts[i], [r.summary for r in similar[i]]) for i in asked], redactor)
+    for i, (action, index) in zip(asked, judged, strict=True):
+        verdicts[i] = (action, similar[i][index].id if index is not None else None)
+    return verdicts
+
+
+async def _create_record(
+    db: AsyncSession,
+    user_id: uuid_pkg.UUID,
+    source_type: str,
+    source_channel: str | None,
+    *,
+    summary: str,
+    embed: bool,
+    **blobs: Any,
+) -> dict[str, Any]:
+    record = await crud_memory_extraction_records.create(
+        db=db,
+        object=MemoryExtractionRecordCreate(
+            user_id=user_id,
+            source_type=source_type,  # type: ignore[arg-type]
+            source_channel=source_channel,  # type: ignore[arg-type]
+            summary=summary,
+            prompt_version=EXTRACTION_PROMPT_VERSION,
+            **blobs,
+        ),
+        schema_to_select=MemoryExtractionRecordRead,
+        commit=False,
+    )
+    if embed:
+        embedding_vector = await embed_text(summary)
+        await crud_embeddings.create(
+            db=db,
+            object=EmbeddingCreate(memory_record_id=record["id"], embedding=embedding_vector),
+            commit=False,
+        )
+    return record  # type: ignore[return-value]
 
 
 def _candidate_origin(origin: ItemOrigin | None, evidence: str | None, confidence: float) -> dict[str, Any] | None:

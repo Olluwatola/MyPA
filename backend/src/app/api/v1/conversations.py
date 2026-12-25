@@ -13,8 +13,10 @@ from fastcrud import PaginatedListResponse, compute_offset, paginated_response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.chat.routing import on_user_sent
+from ...core.config import settings
 from ...core.db.database import async_get_db
 from ...core.exceptions.http_exceptions import BadRequestException, ForbiddenException, NotFoundException
+from ...core.memory.extraction_jobs import extraction_job_id
 from ...core.realtime.stream import publish_message
 from ...core.utils import cache, queue
 from ...core.utils.etag import with_etag
@@ -143,4 +145,12 @@ async def write_conversation_message(
     if cache.client is not None:
         await publish_message(cache.client, current_user["id"], message)
     await queue.pool.enqueue_job("run_chat_reply", str(current_user["id"]), str(conversation_id))  # type: ignore[union-attr]
+    # (Re)arm the idle timer for memory extraction, as the Telegram path does.
+    if conversation["kind"] != "clarification":
+        await queue.pool.enqueue_job(  # type: ignore[union-attr]
+            "run_conversation_extraction",
+            str(conversation_id),
+            _job_id=extraction_job_id(conversation_id),
+            _defer_by=settings.CHAT_EXTRACTION_IDLE_SECONDS,
+        )
     return message
