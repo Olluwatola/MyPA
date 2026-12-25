@@ -84,6 +84,17 @@ class TestRunChatReply:
         assert ns.crud_messages.create.call_args.kwargs["object"].content == jobs.DAILY_LIMIT_REPLY
 
     @pytest.mark.asyncio
+    async def test_any_failure_sends_and_publishes_the_fixed_failure_reply(self):
+        # e.g. the provider's 429 — the open chat must get a reply instead of thinking dots forever.
+        cm, ns = _env(None)
+        ns.generate.side_effect = RuntimeError("openrouter API error: 429")
+        with cm:
+            await jobs.run_chat_reply({}, str(uuid4()), str(uuid4()))
+        stored = ns.crud_messages.create.call_args.kwargs["object"]
+        assert stored.content == jobs.FAILED_REPLY and stored.role == "assistant"
+        ns.publish.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_unknown_user_drops(self):
         cm, ns = _env(ConversationReply(text="x"), user=None)
         with cm:

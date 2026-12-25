@@ -25,6 +25,7 @@ from ..utils import cache
 logger = logging.getLogger(__name__)
 
 DAILY_LIMIT_REPLY = "You've reached today's AI usage limit. Please try again tomorrow."
+FAILED_REPLY = "Sorry, I couldn't answer that just now — something went wrong on my side. Please try again in a moment."
 
 
 async def _newest_interrupt(db: Any, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID) -> dict[str, Any] | None:
@@ -77,6 +78,12 @@ async def run_chat_reply(ctx: dict[str, Any], user_id: str, conversation_id: str
         except BudgetExceededError:
             logger.info(f"User {user_id} hit the daily token cap; sending the fixed limit reply.")
             reply = ConversationReply(text=DAILY_LIMIT_REPLY)
+        except Exception:
+            # Single-attempt job: without a reply the open chat waits on the thinking dots forever.
+            # shortcut: an ARQ timeout cancels the job (CancelledError, not Exception), so it still hangs.
+            logger.exception(f"Chat reply failed for user {user_id}; sending the fixed failure reply.")
+            await db.rollback()
+            reply = ConversationReply(text=FAILED_REPLY)
 
         if reply.interrupt:
             # The `ask` interrupt message is already stored by generate_chat_reply; publish that row.
