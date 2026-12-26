@@ -20,6 +20,10 @@ AWAITING = {"resolved_at": None, "options": [{"id": "1"}]}
 RESOLVED = {"resolved_at": "2026-11-28", "options": [{"id": "1"}]}
 
 
+USER = {"first_name": "Tola", "timezone": "UTC"}
+TURN = {"content": "add milk", "channel": "in_app"}
+
+
 class TestClassifyIntake:
     @pytest.mark.asyncio
     async def test_returns_the_models_route(self):
@@ -72,7 +76,7 @@ class TestPlanSteps:
 class TestGenerateChatReplyRouting:
     def _patches(self, *, briefing, route):
         return (
-            patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"first_name": "Tola"})),
+            patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"first_name": "Tola", "timezone": "UTC"})),
             patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=briefing)),
             patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value={"content": "hello"})),
             patch(f"{MODULE}.classify_intake", new=AsyncMock(return_value=route)),
@@ -149,9 +153,9 @@ class TestGenerateChatReplySuspension:
         run_id = uuid4()
         with (
             patch(f"{MODULE}.crud_conversations.get", new=AsyncMock(return_value={"kind": "user_started"})),
-            patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"first_name": "Tola"})),
+            patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"first_name": "Tola", "timezone": "UTC"})),
             patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=None)),
-            patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value={"content": "add milk"})),
+            patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value=TURN)),
             patch(f"{MODULE}.classify_intake", new=AsyncMock(return_value="agent")),
             patch(f"{MODULE}._run_agent_reply", new=AsyncMock(return_value=suspended)),
             patch(f"{MODULE}.crud_agent_runs.create", new=AsyncMock(return_value={"id": run_id})) as create,
@@ -180,7 +184,7 @@ class TestRunAgentReply:
             patch(f"{MODULE}.load_tool_grants", new=AsyncMock(return_value=frozenset())),
             patch(f"{MODULE}.run_agent", new=run_agent),
         ):
-            result = await _run_agent_reply(mock_db, uuid4(), uuid4(), {"first_name": "Tola"}, None, "hello")
+            result = await _run_agent_reply(mock_db, uuid4(), uuid4(), USER, None, "hello")
 
         assert result.text == "here's your answer"
         messages = run_agent.call_args.args[2]
@@ -214,7 +218,7 @@ class TestPlanAndExecute:
             patch(f"{MODULE}.plan_steps", new=AsyncMock(return_value=["Check calendar", "Reschedule the task"])),
             patch(f"{MODULE}.run_agent", new=run_agent),
         ):
-            await _run_agent_reply(mock_db, uuid4(), uuid4(), {"first_name": "Tola"}, None, "sort my day", plan=True)
+            await _run_agent_reply(mock_db, uuid4(), uuid4(), USER, None, "sort my day", plan=True)
 
         messages = run_agent.call_args.args[2]
         assert any("Your plan for this request" in (m.content or "") for m in messages)
@@ -229,7 +233,7 @@ class TestPlanAndExecute:
             patch(f"{MODULE}.plan_steps", new=AsyncMock(return_value=["Just do the one thing"])),
             patch(f"{MODULE}.run_agent", new=run_agent),
         ):
-            await _run_agent_reply(mock_db, uuid4(), uuid4(), {"first_name": "Tola"}, None, "do a thing", plan=True)
+            await _run_agent_reply(mock_db, uuid4(), uuid4(), USER, None, "do a thing", plan=True)
 
         messages = run_agent.call_args.args[2]
         assert not any("Your plan for this request" in (m.content or "") for m in messages)
@@ -244,7 +248,7 @@ class TestPlanAndExecute:
             patch(f"{MODULE}.plan_steps", new=AsyncMock()) as plan,
             patch(f"{MODULE}.run_agent", new=run_agent),
         ):
-            await _run_agent_reply(mock_db, uuid4(), uuid4(), {"first_name": "Tola"}, None, "one thing", plan=False)
+            await _run_agent_reply(mock_db, uuid4(), uuid4(), USER, None, "one thing", plan=False)
 
         plan.assert_not_awaited()
         assert run_agent.call_args.kwargs["max_steps"] == DEFAULT_MAX_STEPS
@@ -287,6 +291,7 @@ class TestClarificationConversation:
             ),
             patch(f"{MODULE}.assemble_history", new=AsyncMock(return_value=history)),
             patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value=None)),
+            patch(f"{MODULE}.today_message", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value={"notion_page_id": "p1"})),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.load_tool_grants", new=AsyncMock(return_value=frozenset())),

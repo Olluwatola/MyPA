@@ -25,7 +25,7 @@ from ..db.database import local_session
 from ..feed.resolution import resolve_message
 from ..integrations.jobs import _retry_delay_seconds
 from ..llm.agent import AgentResult, AgentSuspended, resume_agent
-from ..llm.agent_tools import AGENT_TOOLS
+from ..llm.agent_tools import AGENT_TOOLS, mark_handled
 from ..llm.chat import (
     AGENT_CONFIRM_PREFIX,
     ASK_CALLBACK_PREFIX,
@@ -35,6 +35,7 @@ from ..llm.chat import (
     load_tool_grants,
     post_interrupt,
     record_agent_decision,
+    today_message,
 )
 from ..llm.conversation import ConversationReply
 from ..llm.service import BudgetExceededError
@@ -425,8 +426,24 @@ async def resume_agent_run(
             grants = grants | {pending_tool}
 
         agent_decision = "skip" if decision == "n" else "run"
-        await bind_turn_origin(db, user_uuid, conversation_id)
-        outcome = await resume_agent(db, user_uuid, state, AGENT_TOOLS, grants, decision=agent_decision)
+        await bind_turn_origin(db, user_uuid, conversation_id, state.get("message_id"))
+        if agent_decision == "skip":
+            call = state["remaining_calls"][0]
+            await mark_handled(db, call["name"], call.get("arguments") or {})
+        outcome = await resume_agent(
+            db,
+            user_uuid,
+            state,
+            AGENT_TOOLS,
+            grants,
+            decision=agent_decision,
+            today=await today_message(db, user_uuid),
+        )
+        if isinstance(outcome, AgentSuspended):
+            if state.get("message_id"):
+                outcome.state["message_id"] = state["message_id"]
+            if outcome.kind == "confirm" and chat_id is not None:
+                await mark_handled(db, outcome.tool_name, outcome.arguments)
         await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, conversation_id, outcome)
 
 
@@ -556,8 +573,16 @@ async def resume_agent_ask(
         await db.commit()
 
         grants = await load_tool_grants(db, user_uuid)
-        await bind_turn_origin(db, user_uuid, run["conversation_id"])
-        outcome = await resume_agent(db, user_uuid, run["state"], AGENT_TOOLS, grants, answer=answer)
+        message_id = run["state"].get("message_id")
+        await bind_turn_origin(db, user_uuid, run["conversation_id"], message_id)
+        outcome = await resume_agent(
+            db, user_uuid, run["state"], AGENT_TOOLS, grants, answer=answer, today=await today_message(db, user_uuid)
+        )
+        if isinstance(outcome, AgentSuspended):
+            if message_id:
+                outcome.state["message_id"] = message_id
+            if outcome.kind == "confirm" and chat_id is not None:
+                await mark_handled(db, outcome.tool_name, outcome.arguments)
         await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, run["conversation_id"], outcome)
 
 

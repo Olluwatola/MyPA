@@ -9,17 +9,26 @@ Run:  uv run python -m src.scripts.eval_samples [--runs 3] [--skip-retrieval]
 
 import argparse
 import asyncio
+import inspect
 import logging
 import math
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
+from ..app.core.briefing import schedule
 from ..app.core.config import settings
-from ..app.core.llm import extraction
+from ..app.core.llm import chat, extraction
 from ..app.core.llm import service as llm_service_module
+from ..app.core.llm.agent_tools import AGENT_TOOLS
 from ..app.core.llm.embedding_model import embed_text, init_embedding_model
 from ..app.core.llm.memory_judge import judge_memories
+from ..app.core.llm.provider import LlmMessage
+from ..app.core.llm.similarity import cosine_similarity
 from ..app.core.memory.extraction_jobs import format_chat_input
 from ..app.core.privacy import audit as redaction_audit
+from ..app.core.privacy.redact import Redactor
 from ..app.core.setup import build_llm_service
 
 # (group, source_type, expected, already-processed turns, new turns). A turn is (role, text).
@@ -142,7 +151,7 @@ def _content(context: list[tuple[str, str]], new: list[tuple[str, str]], source_
     """What the engine sends for these turns."""
     if source_type != "conversation":
         return "\n\n".join(text for _, text in new)
-    turns = [[{"role": r, "content": t} for r, t in part] for part in (context, new)]
+    turns = [[{"role": r, "content": t, "created_at": PINNED} for r, t in part] for part in (context, new)]
     return format_chat_input(turns[0], turns[1])
 
 
@@ -221,10 +230,181 @@ async def _run_retrieval() -> None:
         print(f"  {query!r}: wanted={wanted} closest={ranked[0][0]:.3f} ({ranked[0][1]})")
 
 
+# ---------------- 1.18: dates, cc, things the assistant already handled ----------------
+OWN_NAME = "Tola Adeyemi"
+OWN_EMAIL = "tola@mypa.test"
+PINNED = datetime(2026, 12, 31, 23, 30, tzinfo=UTC)
+
+
+def _at(year: int, month: int, day: int, hour: int = 9, minute: int = 0) -> datetime:
+    return datetime(year, month, day, hour, minute, tzinfo=UTC)
+
+
+@dataclass
+class Item:
+    group: str
+    expected: str
+    body: str
+    source_type: str = "email"
+    role: str | None = "to"
+    sent: datetime = field(default_factory=lambda: _at(2026, 12, 30))
+    zone: str = "UTC"
+    handled: list[str] = field(default_factory=list)
+
+
+def _mail(body: str, sender: str = "jamie@acme.test", subject: str = "Follow up") -> str:
+    return f"From: {sender}\nSubject: {subject}\n\n{body}"
+
+
+def _cc(group: str, expected: str, body: str) -> Item:
+    return Item(group, expected, _mail(body), role="cc")
+
+
+ITEMS: list[Item] = [
+    _cc("cc-other-named", "no task, no goal", "John, send me the numbers."),
+    _cc("cc-fyi", "nothing", "FYI, the office move went fine."),
+    _cc("cc-asks-me", "task", "Tola, can you send the deck?"),
+    _cc("cc-asks-me-lowercase", "task", "tola can you send the deck?"),
+    _cc("cc-group", "task", "Everyone, send your timesheets by Friday."),
+    _cc("cc-mentions-me", "no task", "John, ask Tola's team for the headcount."),
+    Item("to-direct", "task", _mail("Can you send me the Q3 report?")),
+    Item("by-tomorrow", "due 2027-01-01", _mail("Please send the report by tomorrow."), sent=_at(2026, 12, 31)),
+    Item("friday-jan-8", "due 2027-01-08", _mail("Please send the report by Friday Jan 8.")),
+    Item("5-january", "due 2027-01-05", _mail("Please send the report by 5 January.")),
+    Item("by-30-december", "due 2027-12-30", _mail("Please file it by 30 December."), sent=_at(2027, 1, 2)),
+    Item("absolute", "due 2027-01-15", _mail("Please file it by 2027-01-15.")),
+    Item(
+        "lagos",
+        "due 2027-01-02",
+        _mail("Send it tomorrow please."),
+        sent=_at(2026, 12, 31, 23, 30),
+        zone="Africa/Lagos",
+    ),
+    Item(
+        "new-york",
+        "due 2027-01-01",
+        _mail("Send it tomorrow please."),
+        sent=_at(2026, 12, 31, 23, 30),
+        zone="America/New_York",
+    ),
+    Item("newsletter-dated", "nothing", _mail("Sale ends 5 January! 20% off.", "news@shop.test", "Deals")),
+    Item(
+        "receipt-dated",
+        "nothing",
+        _mail("Receipt: you paid on 30 December 2026. Renews 30 January.", "billing@shop.test", "Receipt"),
+    ),
+    Item(
+        "code-dated",
+        "nothing",
+        _mail("Your code is 481920, valid until 31 December.", "no-reply@acme.test", "Sign-in code"),
+    ),
+    Item(
+        "calendar",
+        "correct date from the sent date",
+        "Event: Team sync\nWhen: 2027-01-12T10:00:00Z - 2027-01-12T11:00:00Z\nDescription: bring the budget tomorrow",
+        source_type="calendar",
+        role=None,
+        sent=_at(2027, 1, 4),
+    ),
+    Item(
+        "chat-tomorrow",
+        "due 2027-01-01",
+        "I need to send Ada the invoice tomorrow",
+        "conversation",
+        None,
+        _at(2026, 12, 31),
+    ),
+    Item(
+        "chat-handled",
+        "only Bola",
+        "add a task to call Ada, and I must email Bola",
+        "conversation",
+        None,
+        handled=["Call Ada"],
+    ),
+    Item(
+        "redaction-own",
+        "no name or address sent in clear",
+        _mail(f"TOLA, {OWN_EMAIL} is on this. John Bello will call Marlon Quintero."),
+        role="cc",
+    ),
+]
+
+OWN_VALUES = ("Tola", "TOLA", "Adeyemi", OWN_EMAIL, "John Bello", "Marlon Quintero")
+
+
+async def _run_items(runs: int) -> None:
+    accepted = inspect.signature(extraction.call_extraction_llm).parameters
+    await init_embedding_model()
+    for item in ITEMS:
+        zone = ZoneInfo(item.zone)
+        sent = item.sent.astimezone(zone)
+        content = item.body
+        header = f"To: {OWN_EMAIL}" if item.role == "to" else f"To: John <john@acme.test>\nCc: {OWN_EMAIL}"
+        if item.source_type == "conversation":
+            turn = {"role": "user", "content": item.body, "created_at": item.sent}
+            takes_zone = "zone" in inspect.signature(format_chat_input).parameters
+            content = format_chat_input([], [turn], **({"zone": zone} if takes_zone else {}))
+        print(f"\n### {item.group} [{item.source_type} {item.role or ''}] expected: {item.expected}")
+        for run in range(1, runs + 1):
+            SENT.clear()
+            kwargs = {
+                "source_type": item.source_type,
+                "redactor": Redactor(OWN_NAME, **({"own_emails": [OWN_EMAIL]} if "role" in accepted else {})),
+                "sent_at": None if item.source_type == "conversation" else sent,
+                "header": header if item.source_type == "email" else "",
+                "role": item.role,
+                "handled": item.handled,
+            }
+            result = await extraction.call_extraction_llm(
+                uuid4(), content, [], **{k: v for k, v in kwargs.items() if k in accepted}
+            )
+            if hasattr(extraction, "drop_gated"):
+                if item.handled:
+                    vectors = [await embed_text(t) for t in [item.handled[0], *(x.title for x in result.tasks)]]
+                    print(
+                        "    similarity to handled: "
+                        + ", ".join(
+                            f"{x.title!r}={cosine_similarity(vectors[0], v):.3f}"
+                            for x, v in zip(result.tasks, vectors[1:], strict=True)
+                        )
+                    )
+                handled = [(item.body, title) for title in item.handled]
+                dropped = await extraction.drop_gated(result, item.role, handled)
+                print(f"    dropped (cc, handled): {dropped}")
+            print(f"  run {run}: " + " | ".join(_describe(result)))
+            if item.group == "redaction-own":
+                print(f"    sent in clear: {[v for v in OWN_VALUES if any(v in s for s in SENT)] or 'none'}")
+
+
+async def _run_replies(runs: int) -> None:
+    """Issue 21, clock pinned to Thursday 31 December 2026."""
+    assert llm_service_module.llm_service is not None
+    user = {"timezone": "UTC"}
+    for question in ("what's the date tomorrow?", "am I free at 3pm Friday?"):
+        print(f"\n### reply: {question}")
+        messages = [LlmMessage(role="system", content=chat.AGENT_SYSTEM_PROMPT)]
+        if hasattr(schedule, "today_line"):
+            messages.append(LlmMessage(role="system", content=schedule.today_line(user, PINNED)))
+        messages.append(LlmMessage(role="user", content=question))
+        for run in range(1, runs + 1):
+            result = await llm_service_module.llm_service.complete(
+                tier="medium",
+                messages=messages,
+                tools=[t.definition for t in AGENT_TOOLS],
+                tool_choice="auto",
+                user_id=uuid4(),
+                call_type="agent",
+            )
+            calls = [(c.name, c.arguments) for c in result.tool_calls or []]
+            print(f"  run {run}: {result.text!r} {calls}")
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--skip-retrieval", action="store_true")
+    parser.add_argument("--new-only", action="store_true", help="only the 1.18 cases")
     args = parser.parse_args()
     logging.disable(logging.INFO)  # one HTTP line per call would bury the results
 
@@ -233,6 +413,10 @@ async def main() -> None:
         f"tiers: high={settings.LLM_TIER_HIGH_PROVIDER} medium={settings.LLM_TIER_MEDIUM_PROVIDER} "
         f"prompt={extraction.EXTRACTION_PROMPT_VERSION}"
     )
+    await _run_items(args.runs)
+    await _run_replies(args.runs)
+    if args.new_only:
+        return
     await _run_extraction(args.runs)
     await _run_judging(args.runs)
     if not args.skip_retrieval:

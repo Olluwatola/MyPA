@@ -1,4 +1,5 @@
 import uuid as uuid_pkg
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -41,6 +42,7 @@ async def write_memory_ingest(
         source_type=payload.source_type,
         source_channel=payload.source_channel,
         content=payload.content,
+        sent_at=datetime.now(UTC),
     )
     return outcome.records
 

@@ -66,12 +66,13 @@ _LOOSE_TOKEN = re.compile(r"<{1,2}\s*([A-Z]+_\d+)\s*>{1,2}")
 
 
 class Redactor:
-    def __init__(self, own_name: str | None = None) -> None:
+    def __init__(self, own_name: str | None = None, own_emails: list[str] | None = None) -> None:
         self.tokens: dict[str, str] = {}  # token -> real value
         self._by_value: dict[tuple[str, str], str] = {}
         self._restored: set[str] = set()
         self.own_tokens: list[str] = []
         self._own = [part for part in (own_name or "").split() if len(part) > 1]
+        self._own_values = {v.lower() for v in [" ".join(self._own), *self._own, *(own_emails or [])] if v}
         if self._own:
             full = " ".join(self._own)
             for value in dict.fromkeys([full, *self._own]):
@@ -88,7 +89,10 @@ class Redactor:
     def _replace_word(self, text: str, value: str) -> str:
         """Every whole-word, any-case occurrence of a known name; each spelling keeps its own token so
         it is put back exactly as written."""
-        pattern = re.compile(rf"(?<![\w<]){re.escape(value)}(?![\w>])", re.I)
+        flags, wanted = int(re.I), re.escape(value)
+        if is_ordinary_word(value):  # "Will" the person, not "will" the verb
+            flags, wanted = 0, f"(?:{re.escape(value.title())}|{re.escape(value.upper())})"
+        pattern = re.compile(rf"(?<![\w<]){wanted}(?![\w>])", flags)
         return pattern.sub(lambda m: self._token("PERSON", m[0]), text)
 
     def _mask(self, text: str, category: str, pattern: re.Pattern[str], accept: Callable[[str], bool] | None) -> str:
@@ -111,6 +115,10 @@ class Redactor:
             for part in (value, *value.split()):
                 if len(part) > 2 and not is_ordinary_word(part):
                     text = self._replace_word(text, part)
+        # Every spelling of the user's name, and their addresses, are the user.
+        for token, value in self.tokens.items():
+            if value.lower() in self._own_values and token not in self.own_tokens:
+                self.own_tokens.append(token)
         return text
 
     def restore(self, text: str) -> str:

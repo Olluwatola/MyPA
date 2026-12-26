@@ -1,6 +1,6 @@
 """Unit tests for POST /api/v1/memory/ingest."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 from uuid import uuid4
 
 import pytest
@@ -29,6 +29,7 @@ class TestWriteMemoryIngest:
             source_type="conversation",
             source_channel="in_app",
             content="Buy milk",
+            sent_at=ANY,
         )
 
     def test_extra_fields_rejected(self):

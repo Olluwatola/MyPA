@@ -63,6 +63,7 @@ def _patched(conversation, turns, context=()):
         patch(f"{MODULE}.crud_ai_decision_logs") as decision,
         patch(f"{MODULE}.crud_ai_access_audits") as access,
         patch(f"{MODULE}.datetime") as dt,
+        patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"timezone": "UTC"})),
     ):
         dt.now.return_value = NOW
         conv.get = AsyncMock(return_value=conversation)
@@ -175,7 +176,7 @@ class TestChatPass:
         turns = [_turn(1, "a" * 100), _turn(2, "b" * 100), _turn(3, "c" * 100)]
         with (
             _patched(conversation, turns) as m,
-            patch.object(extraction_jobs.settings, "EXTRACTION_MAX_INPUT_CHARS", 300),
+            patch.object(extraction_jobs.settings, "EXTRACTION_MAX_INPUT_CHARS", 400),
         ):
             await run_conversation_extraction({}, str(conversation["id"]))
 

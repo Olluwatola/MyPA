@@ -195,7 +195,7 @@ class TestNoMailLost:
 
     @pytest.mark.asyncio
     async def test_renewal_keeps_an_existing_position(self):
-        connection = {"id": uuid4(), "type": "email", "history_id": "100"}
+        connection = {"external_account_identifier": None, "id": uuid4(), "type": "email", "history_id": "100"}
         watch = {"historyId": "999", "expiration": "9999999999999"}
         with (
             patch.object(jobs, "get_valid_access_token", AsyncMock(return_value="t")),
@@ -208,6 +208,7 @@ class TestNoMailLost:
     @pytest.mark.asyncio
     async def test_daily_cap_leaves_the_position_alone(self, mock_db):
         connection = {"id": uuid4(), "user_id": uuid4(), "revoked_at": None, "history_id": "1"}
+        connection["external_account_identifier"] = None
 
         class _Session:
             async def __aenter__(self):

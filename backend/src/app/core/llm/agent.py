@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..briefing.schedule import TODAY_PREFIX
 from ..logger import logging
 from . import service
 from .provider import LlmMessage, LlmTier, ToolCall, ToolDefinition
@@ -124,6 +125,7 @@ async def resume_agent(
     decision: str | None = None,
     answer: str | list[str] | None = None,
     on_step: StepCallback | None = None,
+    today: str | None = None,
 ) -> AgentResult | AgentSuspended:
     """Continue a suspended run after the user acts on the paused tool call.
 
@@ -134,6 +136,9 @@ async def resume_agent(
     string for single-answer, a list for multi-select), fed back as the tool's observation."""
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     work = [LlmMessage.model_validate(m) for m in state["messages"]]
+    if today:  # the saved date line may be days old
+        work = [m for m in work if not (m.role == "system" and (m.content or "").startswith(TODAY_PREFIX))]
+        work.insert(1, LlmMessage(role="system", content=today))
     pending = [ToolCall.model_validate(c) for c in state["remaining_calls"]]
     made: list[tuple[str, dict]] = [(name, args) for name, args in state["made"]]
     outcomes: list[tuple[str, bool]] = [(name, ok) for name, ok in state.get("outcomes", [])]

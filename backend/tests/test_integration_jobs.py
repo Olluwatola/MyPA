@@ -40,6 +40,9 @@ def fake_local_session(db):
     return lambda: _FakeSessionCM(db)
 
 
+NO_ADDRESS = {"external_account_identifier": None}
+
+
 def make_connection_row(**overrides) -> SimpleNamespace:
     defaults = {
         "id": uuid7(),
@@ -169,7 +172,7 @@ class TestProcessGmailNotification:
 
     @pytest.mark.asyncio
     async def test_revoked_connection_is_a_no_op(self, mock_db):
-        connection = {"id": uuid7(), "revoked_at": datetime.now(UTC)}
+        connection = {"external_account_identifier": None, "id": uuid7(), "revoked_at": datetime.now(UTC)}
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.crud_integration_connections") as mock_crud,
@@ -184,7 +187,7 @@ class TestProcessGmailNotification:
     async def test_history_delta_re_checks_labels_client_side(self, mock_db):
         """A history delta doesn't respect gmail_list_messages's q= filter — only the
         candidate actually carrying STARRED/IMPORTANT should reach the pipeline."""
-        connection = {"id": uuid7(), "user_id": uuid7(), "revoked_at": None, "history_id": "50"}
+        connection = {**NO_ADDRESS, "id": uuid7(), "user_id": uuid7(), "revoked_at": None, "history_id": "50"}
         history_entries = [
             {"messagesAdded": [{"message": {"id": "m1"}}]},
             {"messagesAdded": [{"message": {"id": "m2"}}]},
@@ -219,7 +222,7 @@ class TestProcessGmailNotification:
 
     @pytest.mark.asyncio
     async def test_expired_history_falls_back_to_list_messages(self, mock_db):
-        connection = {"id": uuid7(), "user_id": uuid7(), "revoked_at": None, "history_id": "50"}
+        connection = {**NO_ADDRESS, "id": uuid7(), "user_id": uuid7(), "revoked_at": None, "history_id": "50"}
 
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
@@ -244,7 +247,7 @@ class TestProcessGmailNotification:
 
     @pytest.mark.asyncio
     async def test_unchanged_message_skips_pipeline_and_mark_synced(self, mock_db):
-        connection = {"id": uuid7(), "user_id": uuid7(), "revoked_at": None, "history_id": "50"}
+        connection = {**NO_ADDRESS, "id": uuid7(), "user_id": uuid7(), "revoked_at": None, "history_id": "50"}
         history_entries = [{"messagesAdded": [{"message": {"id": "m1"}}]}]
 
         with (
@@ -267,7 +270,7 @@ class TestProcessGmailNotification:
 
     @pytest.mark.asyncio
     async def test_changed_message_marks_synced_with_returned_record_id(self, mock_db):
-        connection = {"id": uuid7(), "user_id": uuid7(), "revoked_at": None, "history_id": "50"}
+        connection = {**NO_ADDRESS, "id": uuid7(), "user_id": uuid7(), "revoked_at": None, "history_id": "50"}
         history_entries = [{"messagesAdded": [{"message": {"id": "m1"}}]}]
         record_id = uuid7()
         existing_row = {"id": uuid7(), "content_fingerprint": "stale"}
@@ -296,7 +299,7 @@ class TestProcessGmailNotification:
 
     @pytest.mark.asyncio
     async def test_transient_failure_raises_retry_with_backoff(self, mock_db):
-        connection = {"id": uuid7(), "user_id": uuid7(), "revoked_at": None, "history_id": "50"}
+        connection = {**NO_ADDRESS, "id": uuid7(), "user_id": uuid7(), "revoked_at": None, "history_id": "50"}
 
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
@@ -328,7 +331,7 @@ class TestProcessCalendarWebhook:
 
     @pytest.mark.asyncio
     async def test_lists_events_and_runs_pipeline_without_embedding(self, mock_db):
-        connection = {"id": uuid7(), "user_id": uuid7(), "revoked_at": None}
+        connection = {"external_account_identifier": None, "id": uuid7(), "user_id": uuid7(), "revoked_at": None}
         events = [{"id": "e1", "summary": "Standup"}, {"id": "e2", "summary": "1:1"}]
 
         with (
@@ -354,7 +357,7 @@ class TestProcessCalendarWebhook:
 
     @pytest.mark.asyncio
     async def test_unchanged_event_skips_pipeline_and_mark_synced(self, mock_db):
-        connection = {"id": uuid7(), "user_id": uuid7(), "revoked_at": None}
+        connection = {"external_account_identifier": None, "id": uuid7(), "user_id": uuid7(), "revoked_at": None}
         events = [{"id": "e1", "summary": "Standup"}]
 
         with (
@@ -375,7 +378,7 @@ class TestProcessCalendarWebhook:
 
     @pytest.mark.asyncio
     async def test_changed_event_marks_synced_with_returned_record_id(self, mock_db):
-        connection = {"id": uuid7(), "user_id": uuid7(), "revoked_at": None}
+        connection = {"external_account_identifier": None, "id": uuid7(), "user_id": uuid7(), "revoked_at": None}
         events = [{"id": "e1", "summary": "Standup"}]
         record_id = uuid7()
         existing_row = {"id": uuid7(), "content_fingerprint": "stale"}
@@ -402,7 +405,7 @@ class TestProcessCalendarWebhook:
         """Two events with no "id" must not collide on a shared fallback key — both get
         processed (fault-isolated from dedup entirely) instead of the second silently
         overwriting the first's ingestion_sync tracking."""
-        connection = {"id": uuid7(), "user_id": uuid7(), "revoked_at": None}
+        connection = {"external_account_identifier": None, "id": uuid7(), "user_id": uuid7(), "revoked_at": None}
         events = [{"summary": "Untitled A"}, {"summary": "Untitled B"}]
 
         with (
@@ -426,7 +429,7 @@ class TestProcessCalendarWebhook:
 
     @pytest.mark.asyncio
     async def test_transient_failure_raises_retry_with_backoff(self, mock_db):
-        connection = {"id": uuid7(), "user_id": uuid7(), "revoked_at": None}
+        connection = {"external_account_identifier": None, "id": uuid7(), "user_id": uuid7(), "revoked_at": None}
 
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
@@ -465,7 +468,7 @@ class TestRunOnboardingIngestion:
         reaches the pipeline and the job still completes to `ready`."""
         from src.app.schemas.goal import SuggestedGoal
 
-        connection = {"id": uuid7()}
+        connection = {"external_account_identifier": None, "id": uuid7()}
         record_id = uuid7()
 
         with (
@@ -512,7 +515,7 @@ class TestRunOnboardingIngestion:
         must NOT just vanish from `summaries`: its previously-extracted summary is
         recovered via the `ingestion_sync` row's `memory_record_id` and still reaches the
         synthesis call, alongside the freshly-processed second message (Finding 1)."""
-        connection = {"id": uuid7()}
+        connection = {"external_account_identifier": None, "id": uuid7()}
         record_id = uuid7()
         recovered_memory_record_id = uuid7()
         existing_row = {"id": uuid7(), "memory_record_id": recovered_memory_record_id}
@@ -556,7 +559,7 @@ class TestRunOnboardingIngestion:
         attempt. The final synthesis call must receive summaries for ALL successfully
         processed items — the ones freshly processed this attempt AND the ones recovered
         from the prior attempt via dedup — not just the newly-processed one (Finding 1)."""
-        connection = {"id": uuid7()}
+        connection = {"external_account_identifier": None, "id": uuid7()}
         fresh_record_id = uuid7()
         recovered_email_memory_id = uuid7()
         recovered_calendar_memory_id = uuid7()
@@ -618,7 +621,7 @@ class TestRunOnboardingIngestion:
 
     @pytest.mark.asyncio
     async def test_empty_summaries_skips_synthesis(self, mock_db):
-        connection = {"id": uuid7()}
+        connection = {"external_account_identifier": None, "id": uuid7()}
 
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
@@ -647,7 +650,7 @@ class TestRunOnboardingIngestion:
         """`singleEvents=true` expands a recurring series into one instance per occurrence;
         only one representative per series reaches the extraction LLM, while one-off events
         (no `recurringEventId`) are always processed."""
-        connection = {"id": uuid7()}
+        connection = {"external_account_identifier": None, "id": uuid7()}
         events = [
             {"id": "e1", "recurringEventId": "series-A"},
             {"id": "e2", "recurringEventId": "series-A"},  # skipped — dup of series-A
@@ -683,7 +686,7 @@ class TestRunOnboardingIngestion:
 
     @pytest.mark.asyncio
     async def test_transient_outer_failure_retries_before_exhausting(self, mock_db):
-        connection = {"id": uuid7()}
+        connection = {"external_account_identifier": None, "id": uuid7()}
 
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
@@ -703,7 +706,7 @@ class TestRunOnboardingIngestion:
 
     @pytest.mark.asyncio
     async def test_outright_failure_resets_to_not_started(self, mock_db):
-        connection = {"id": uuid7()}
+        connection = {"external_account_identifier": None, "id": uuid7()}
 
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
@@ -838,7 +841,7 @@ class TestOnboardingSuggestionDedup:
             patch(f"{MODULE}.classify_goal_suggestions", new=AsyncMock(return_value=[fresh])) as mock_filter,
             patch(f"{MODULE}._write_synthesis_audit", new=AsyncMock()),
         ):
-            mock_conn_crud.get = AsyncMock(return_value=_outcome({"id": uuid7()}))
+            mock_conn_crud.get = AsyncMock(return_value={"id": uuid7(), "external_account_identifier": None})
 
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(user_id))
 

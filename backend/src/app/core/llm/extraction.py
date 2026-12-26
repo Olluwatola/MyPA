@@ -29,17 +29,20 @@ from ...schemas.memory_extraction_record import (
     MemoryExtractionResult,
 )
 from ...schemas.task import TaskCreateInternal
+from ..briefing.schedule import format_moment, user_zone
 from ..config import settings
 from ..goals.context import format_goals_for_prompt, load_open_goals, resolve_goal_link
+from ..integrations.gmail import Recipients, recipient_role
 from ..items.dedup import goal_dedup_spec, resolve_candidates, task_dedup_spec
 from ..logger import logging
 from ..privacy.audit import record_pass, record_reinsertion
 from ..privacy.redact import Redactor
 from . import service
-from .embedding_model import embed_text
+from .embedding_model import embed_text, embed_texts
 from .memory_judge import judge_memories
 from .provider import LlmMessage, LlmProviderResponseFormat
 from .retrieval import search_similar_memories
+from .similarity import cosine_similarity
 from .validation_retry import run_with_validation_retry
 
 logger = logging.getLogger(__name__)
@@ -48,7 +51,7 @@ logger = logging.getLogger(__name__)
 # extraction schema, or the pipeline's promotion rules change meaningfully, so every stored
 # `memory_extraction_record` (and the engine's ai_decision_log row) traces to the exact behaviour
 # that produced it. Mirrors AGENT_PROMPT_VERSION in core/llm/chat.py.
-EXTRACTION_PROMPT_VERSION = "extraction@3"
+EXTRACTION_PROMPT_VERSION = "extraction@4"
 
 # Goals are auto-created only from chat and email — never calendar (decisions-log.md
 # 2026-09-24), and never from `POST /memory/ingest` with `source_type="notion"` (Notion
@@ -67,8 +70,11 @@ SYSTEM_PROMPT = (
     "- Not memories: greetings, thanks, questions, moods ('I'm tired today'), one-off requests about the "
     "current conversation, marketing, sign-in codes, automated notices, and anything the assistant said. "
     "Commitments are tasks or goals, not facts.\n"
+    "- A request addressed to another person is never the user's task or goal. Set asks_user on each task and "
+    "goal: true only if it asks the user themselves, by name or as part of a group they are in.\n"
     "- If part of the content is marked as already processed, use it only to understand the new part: extract "
     "nothing from it, and only from what the user said in the new part.\n"
+    "A bare yes or 'do that' to something in the already processed part is nothing new: no task, goal or fact.\n"
     "Score each candidate task's confidence honestly: reserve high confidence (>= 0.7) for unambiguous "
     "commitments with a clear owner or due date; use lower confidence for vague or possibly-not-actionable "
     "mentions. Score each goal's confidence the same honest way: reserve >= 0.7 for a clearly stated, lasting "
@@ -79,10 +85,21 @@ SYSTEM_PROMPT = (
     "evidence to the shortest verbatim phrase from the content that makes it one (200 characters at most)."
 )
 
-EXTRACTION_RESPONSE_FORMAT = LlmProviderResponseFormat(
-    name="record_memory_extraction",
-    schema_=MemoryExtractionResult.model_json_schema(),
-)
+_SCHEMA = MemoryExtractionResult.model_json_schema()
+# Required of the model (a cc'd candidate is dropped on it), optional for rows stored before 1.18.
+for _name in ("ExtractedTaskCandidate", "ExtractedGoal"):
+    _SCHEMA["$defs"][_name]["required"].append("asks_user")
+
+EXTRACTION_RESPONSE_FORMAT = LlmProviderResponseFormat(name="record_memory_extraction", schema_=_SCHEMA)
+
+_ROLE_LINES = {
+    "to": "The user is in the To line of this email.",
+    "cc": (
+        "The user is only copied (Cc) on this email. A request to everyone, the whole team or all on the email "
+        "still asks them: extract it with asks_user true."
+    ),
+    "neither": "The user is in neither To nor Cc of this email (a mailing list or Bcc).",
+}
 
 
 @dataclass
@@ -97,6 +114,7 @@ class ExtractionOutcome:
     verdicts: dict[str, int] = field(default_factory=lambda: dict.fromkeys(("add", "update", "delete", "none"), 0))
     superseded_ids: list[str] = field(default_factory=list)
     judged: bool = False
+    dropped: dict[str, int] = field(default_factory=lambda: {"dropped_cc": 0, "dropped_handled": 0})
 
     def audit_counts(self) -> dict[str, int]:
         """Counts only, for `ai_decision_log`."""
@@ -105,7 +123,42 @@ class ExtractionOutcome:
             "preferences_found": self.preferences,
             "tasks_found": self.tasks,
             "goals_found": self.goals,
+            **self.dropped,
         }
+
+
+async def drop_gated(
+    result: MemoryExtractionResult, role: str | None, handled: list[tuple[str, str]]
+) -> dict[str, int]:
+    """Removes, in place, what must not become the user's item: on a cc'd email, what doesn't ask
+    them; in chat, what the assistant already dealt with. `handled` is (user turn text, title): a
+    candidate goes only if its evidence is in that turn AND its title is close, so a second request
+    in the same message survives."""
+    dropped = {"dropped_cc": 0, "dropped_handled": 0}
+
+    def norm(text: str) -> str:
+        return " ".join(text.casefold().split())
+
+    vectors = await embed_texts([title for _, title in handled]) if handled and (result.tasks or result.goals) else []
+
+    async def already(item: Any) -> bool:
+        turns = [i for i, (turn, _) in enumerate(handled) if item.evidence and norm(item.evidence) in norm(turn)]
+        if not turns:
+            return False
+        vector = (await embed_texts([item.title]))[0]
+        return any(cosine_similarity(vector, vectors[i]) >= settings.HANDLED_TITLE_SIMILARITY for i in turns)
+
+    for kind in ("tasks", "goals"):
+        kept = []
+        for item in getattr(result, kind):
+            if role == "cc" and not item.asks_user:
+                dropped["dropped_cc"] += 1
+            elif await already(item):
+                dropped["dropped_handled"] += 1
+            else:
+                kept.append(item)
+        setattr(result, kind, kept)
+    return dropped
 
 
 async def call_extraction_llm(
@@ -115,17 +168,40 @@ async def call_extraction_llm(
     *,
     redactor: Redactor | None = None,
     source_type: str = "conversation",
+    sent_at: datetime | None = None,
+    header: str = "",
+    role: str | None = None,
+    handled: list[str] | None = None,
 ) -> MemoryExtractionResult:
     """The content (and goal titles) go out de-identified; real values are back in every string of the
     returned result."""
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     redactor = redactor or Redactor()
+    # Beside the content, not inside it: trimming can't lose it and the item's fingerprint is unchanged.
+    if header:
+        content = f"{header}\n{content}"
+    if handled:
+        titles = "\n".join(f"- {title}" for title in handled)
+        content = f"{content}\n\nThe assistant already handled these, so do not extract them again:\n{titles}"
     if open_goals:
         content = f"{content}\n\nThe user's open goals:\n{format_goals_for_prompt(open_goals)}"
     masked = redactor.redact(content)
     await record_pass(redactor, masked, user_id=user_id, call_type="extraction", source_type=source_type)
 
     system = f"{SYSTEM_PROMPT}\nThis content is from: {source_type}."
+    if sent_at:  # already in the user's time zone
+        system += (
+            f"\nThis was sent on {format_moment(sent_at)} in the user's time zone. Resolve relative dates from it. "
+            "A date with no year means the next one on or after it. Write absolute dates in facts."
+        )
+    elif source_type == "conversation":
+        system += (
+            "\nEach chat turn starts with the date it was sent, in the user's time zone. Resolve relative dates "
+            "from that turn's date. A date with no year means the next one on or after it. Write absolute dates "
+            "in facts."
+        )
+    if role:
+        system += f"\n{_ROLE_LINES[role]}"
     system += " Text like <<PERSON_1>> stands for a hidden value: copy it exactly."
     if redactor.own_tokens:
         system += f" The user themselves is {', '.join(redactor.own_tokens)}."
@@ -155,6 +231,9 @@ async def run_memory_extraction_pipeline(
     content: str,
     embed: bool = True,
     origin: ItemOrigin | None = None,
+    sent_at: datetime | None = None,
+    recipients: Recipients | None = None,
+    handled: list[tuple[str, str]] | None = None,
 ) -> ExtractionOutcome:
     """Saves zero, one or many memory rows.
 
@@ -183,8 +262,28 @@ async def run_memory_extraction_pipeline(
     open_goals = await load_open_goals(db, user_id)
     user = await crud_users.get(db=db, id=user_id)
     own_name = f"{user.get('first_name') or ''} {user.get('last_name') or ''}".strip() if user else None
-    redactor = Redactor(own_name)
-    result = await call_extraction_llm(user_id, content, open_goals, redactor=redactor, source_type=source_type)
+    own_emails = [user["email"]] if user and user.get("email") else []
+    header, role = "", None
+    if recipients:
+        own_emails += [recipients.account_address] if recipients.account_address else []
+        header = recipients.header()
+        role = recipient_role(recipients, own_emails)
+    redactor = Redactor(own_name, own_emails)
+    if sent_at and user:
+        sent_at = sent_at.astimezone(user_zone(user["timezone"]))
+    handled = handled or []
+    result = await call_extraction_llm(
+        user_id,
+        content,
+        open_goals,
+        redactor=redactor,
+        source_type=source_type,
+        sent_at=sent_at,
+        header=header,
+        role=role,
+        handled=list(dict.fromkeys(title for _, title in handled)),
+    )
+    dropped = await drop_gated(result, role, handled)
     # Preferences go into system prompts, so only the user's own chat may set one: email and event
     # text is other people's.
     if source_type != "conversation":
@@ -203,7 +302,8 @@ async def run_memory_extraction_pipeline(
     facts = list(dict.fromkeys(fact.strip() for fact in result.facts if fact.strip()))
     preferences = list({p.detail.strip(): p for p in result.preferences if p.detail.strip()}.values())
     outcome = ExtractionOutcome(
-        facts=len(facts), preferences=len(preferences), tasks=len(result.tasks), goals=len(result.goals)
+        facts=len(facts), preferences=len(preferences), tasks=len(result.tasks), goals=len(result.goals),
+        dropped=dropped,
     )
 
     # (text, preference or None) for each chat memory, then what to do with each.

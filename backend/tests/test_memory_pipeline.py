@@ -355,7 +355,7 @@ class TestTaskGoalLink:
         assert created.goal_id == self.GOALS[0]["id"]
         assert created.goal_id_manually_set is False  # an AI link is never sticky
         mock_llm.assert_called_once_with(
-            ANY, "x", self.GOALS, redactor=ANY, source_type="email"
+            ANY, "x", self.GOALS, redactor=ANY, source_type="email", sent_at=None, header="", role=None, handled=[]
         )  # ANY = the pipeline's user_id
 
     @pytest.mark.asyncio

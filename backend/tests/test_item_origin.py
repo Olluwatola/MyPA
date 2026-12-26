@@ -136,6 +136,7 @@ class TestAgentCreateOrigin:
                 patch(
                     "src.app.core.llm.agent_tools.crud_goals.create", new=AsyncMock(return_value={"title": "y"})
                 ) as g,
+                patch("src.app.core.llm.agent_tools.mark_handled", new=AsyncMock()),
             ):
                 await _create_task(mock_db, uuid4(), {"title": "Fix Netflix"})
                 await _create_goal(mock_db, uuid4(), {"title": "Save"})

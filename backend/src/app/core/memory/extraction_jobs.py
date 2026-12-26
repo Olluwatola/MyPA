@@ -26,8 +26,9 @@ Registered on `core/worker.py`; opens its own DB session via `local_session()`.
 """
 
 import uuid as uuid_pkg
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,13 +37,15 @@ from ...crud.crud_ai_access_audits import crud_ai_access_audits
 from ...crud.crud_ai_decision_logs import crud_ai_decision_logs
 from ...crud.crud_conversations import crud_conversations
 from ...crud.crud_messages import crud_messages
+from ...crud.crud_users import crud_users
 from ...models.conversation import Conversation
 from ...models.message import Message
 from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
 from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
 from ...schemas.conversation import ConversationRead
 from ...schemas.item_origin import ItemOrigin
-from ...schemas.message import MessageRead
+from ...schemas.message import MessageExtractionRead
+from ..briefing.schedule import format_moment, user_zone
 from ..config import settings
 from ..db.database import local_session
 from ..llm.extraction import EXTRACTION_PROMPT_VERSION, ExtractionOutcome, run_memory_extraction_pipeline
@@ -78,7 +81,7 @@ async def _load_turns(
         sort_columns="seq",
         sort_orders=order,
         limit=limit,
-        schema_to_select=MessageRead,
+        schema_to_select=MessageExtractionRead,
         return_total_count=False,
         **filters,
     )
@@ -105,9 +108,12 @@ async def _load_context_turns(db: AsyncSession, conversation: dict[str, Any]) ->
     return turns[::-1]
 
 
-def format_chat_input(context: list[dict[str, Any]], new: list[dict[str, Any]]) -> str:
+def format_chat_input(context: list[dict[str, Any]], new: list[dict[str, Any]], zone: tzinfo = UTC) -> str:
     def lines(turns: list[dict[str, Any]]) -> str:
-        return "\n".join(f"{turn['role']}: {turn['content']}" for turn in turns)
+        return "\n".join(
+            f"[{format_moment(turn['created_at'].astimezone(zone))}] {turn['role']}: {turn['content']}"
+            for turn in turns
+        )
 
     parts = []
     if context:
@@ -118,23 +124,25 @@ def format_chat_input(context: list[dict[str, Any]], new: list[dict[str, Any]]) 
     return "\n\n".join(parts)
 
 
-def _fit_batch(context: list[dict[str, Any]], turns: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+def _fit_batch(
+    context: list[dict[str, Any]], turns: list[dict[str, Any]], zone: tzinfo = UTC
+) -> tuple[str, list[dict[str, Any]]]:
     """(input text, the new turns it covers) within the extraction budget. Context gives way first;
     only a single turn that is too big on its own is cut, keeping its end."""
     budget = settings.EXTRACTION_MAX_INPUT_CHARS
-    while context and len(format_chat_input(context, [])) > budget // 2:
+    while context and len(format_chat_input(context, [], zone)) > budget // 2:
         context = context[1:]
     taken = len(turns)
-    while taken > 1 and len(format_chat_input(context, turns[:taken])) > budget:
+    while taken > 1 and len(format_chat_input(context, turns[:taken], zone)) > budget:
         taken -= 1
     batch = turns[:taken]
-    content = format_chat_input(context, batch)
+    content = format_chat_input(context, batch, zone)
     excess = len(content) - budget
     if excess > 0:
-        content = format_chat_input([], batch)
+        content = format_chat_input([], batch, zone)
         excess = len(content) - budget
         if excess > 0:
-            content = format_chat_input([], [{**batch[0], "content": batch[0]["content"][excess:]}])
+            content = format_chat_input([], [{**batch[0], "content": batch[0]["content"][excess:]}], zone)
     return content, batch
 
 
@@ -154,7 +162,9 @@ async def _advance(db: AsyncSession, conversation: dict[str, Any], seq: int) -> 
 
 
 async def _extract_and_advance(db: AsyncSession, conversation: dict[str, Any], turns: list[dict[str, Any]]) -> None:
-    content, batch = _fit_batch(await _load_context_turns(db, conversation), turns)
+    user = await crud_users.get(db=db, id=conversation["user_id"])
+    zone = user_zone(user["timezone"]) if user else ZoneInfo("UTC")
+    content, batch = _fit_batch(await _load_context_turns(db, conversation), turns, zone)
     latest = next((turn for turn in reversed(batch) if turn["role"] == "user"), None)
     if latest is None:  # only assistant text fitted: nothing of the user's to extract
         await _advance(db, conversation, batch[-1]["seq"])
@@ -176,6 +186,12 @@ async def _extract_and_advance(db: AsyncSession, conversation: dict[str, Any], t
                 url=f"/chat?c={conversation['id']}",
                 message_id=latest["id"],
             ),
+            handled=[
+                (turn["content"], title)
+                for turn in batch
+                if turn["role"] == "user"
+                for title in turn.get("handled_titles") or []
+            ],
         )
     except BudgetExceededError:
         # The watermark holds, so the sweep retries and it runs once the cap resets.

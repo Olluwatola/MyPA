@@ -29,13 +29,14 @@ from ...schemas.item_origin import ItemOrigin
 from ...schemas.message import FeedOption, InterruptPayload, MessageChannel, MessageCreateInternal, MessageRead
 from ...schemas.tool_grant import ToolGrantRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
+from ..briefing.schedule import today_line
 from ..config import settings
 from ..goals.context import format_goals_for_chat, load_open_goals
 from ..notion.clarification import get_oldest_pending_clarification
 from . import service
 from .agent import DEFAULT_MAX_STEPS, AgentResult, AgentSuspended, StepCallback, run_agent
 from .agent_notion_tools import CLARIFICATION_TOOLS
-from .agent_tools import AGENT_TOOLS, current_turn_origin
+from .agent_tools import AGENT_TOOLS, current_turn_origin, mark_handled
 from .context import assemble_history, format_preamble, load_preferences
 from .conversation import ConversationReply, generate_conversation_reply
 from .provider import LlmMessage, LlmProviderResponseFormat
@@ -48,7 +49,7 @@ ASK_CALLBACK_PREFIX = "agi:"  # agent interrupt (ask_user) Telegram callbacks (F
 # The chat-agent's prompt + procedure version (plan §4 / D-11): bump when the agent system
 # prompt, the intake/plan/verify procedure, or the tool catalogue changes meaningfully, so every
 # agent run in `ai_decision_log` traces to the exact behaviour that produced it.
-AGENT_PROMPT_VERSION = "chat-agent@2"
+AGENT_PROMPT_VERSION = "chat-agent@3"
 
 AGENT_SYSTEM_PROMPT = (
     "You are MyPA, a helpful personal assistant chatting with the user over a messaging channel. "
@@ -186,6 +187,9 @@ async def generate_chat_reply(
     outcome = await _run_agent_reply(
         db, user_id, conversation_id, user, briefing, latest, plan=route == "plan", on_step=on_step
     )
+    # A Telegram confirm is answerable, so extraction leaves the item to it; an in-app one is not yet.
+    if isinstance(outcome, AgentSuspended) and outcome.kind == "confirm" and turn and turn["channel"] == "telegram":
+        await mark_handled(db, outcome.tool_name, outcome.arguments)
     return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=briefing, route=route)
 
 
@@ -203,6 +207,9 @@ async def _finish_agent_outcome(
     returned."""
     if isinstance(outcome, AgentSuspended):
         status: AgentRunStatus = "awaiting_answer" if outcome.kind == "ask" else "awaiting_confirmation"
+        origin = current_turn_origin.get()
+        if origin and origin.message_id:  # the resume job binds back to this turn, not the newest one
+            outcome.state["message_id"] = str(origin.message_id)
         run = await crud_agent_runs.create(
             db=db,
             object=AgentRunCreateInternal(
@@ -314,15 +321,26 @@ def confirm_keyboard(run_id: uuid_pkg.UUID) -> dict[str, Any]:
     return {"inline_keyboard": [[{"text": text, "callback_data": data} for text, data in row]]}
 
 
+async def today_message(db: AsyncSession, user_id: uuid_pkg.UUID) -> str | None:
+    user = await crud_users.get(db=db, id=user_id)
+    return today_line(user, datetime.now(UTC)) if user else None
+
+
 async def bind_turn_origin(
-    db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID
+    db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID, message_id: str | None = None
 ) -> dict[str, Any] | None:
     """Load the conversation's latest user turn and set it as the origin of anything the agent creates
-    in this run (1.17) — called before every agent run, inline or resumed. Returns the turn."""
+    in this run (1.17) — called before every agent run, inline or resumed. Returns the turn.
+    `message_id` is the turn a resumed run started from."""
     conversation = await crud_conversations.get(
         db=db, id=conversation_id, user_id=user_id, schema_to_select=ConversationRead
     )
-    turn = await _latest_user_turn(db, user_id, conversation_id)
+    turn = None
+    if message_id:
+        turn = await crud_messages.get(
+            db=db, id=uuid_pkg.UUID(message_id), user_id=user_id, schema_to_select=MessageRead
+        )
+    turn = turn or await _latest_user_turn(db, user_id, conversation_id)
     current_turn_origin.set(
         ItemOrigin(
             kind="chat_agent",
@@ -366,6 +384,8 @@ async def _run_clarification_reply(
     user's open goals, and works the back-and-forth until the block is linked."""
     history = await assemble_history(db, user_id, conversation)
     messages = [LlmMessage(role="system", content=CLARIFICATION_SYSTEM_PROMPT)]
+    if today := await today_message(db, user_id):
+        messages.append(LlmMessage(role="system", content=today))
     pending = await get_oldest_pending_clarification(db, user_id)
     if pending:
         messages.append(
@@ -413,6 +433,8 @@ async def _run_agent_reply(
     history = await assemble_history(db, user_id, conversation)
 
     messages = [LlmMessage(role="system", content=AGENT_SYSTEM_PROMPT)]
+    if user:
+        messages.append(LlmMessage(role="system", content=today_line(user, datetime.now(UTC))))
     preamble = format_preamble(user, await load_preferences(db, user_id))
     if preamble:
         messages.append(LlmMessage(role="system", content=preamble))

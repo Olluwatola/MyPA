@@ -8,7 +8,7 @@ Write tools (confirm-gated) and the Notion suite land in later slices.
 
 import uuid as uuid_pkg
 from contextvars import ContextVar
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,11 +17,15 @@ from ...crud.crud_ai_access_audits import crud_ai_access_audits
 from ...crud.crud_goals import crud_goals
 from ...crud.crud_integration_connections import crud_integration_connections
 from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
+from ...crud.crud_messages import crud_messages
 from ...crud.crud_tasks import crud_tasks
+from ...crud.crud_users import crud_users
 from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
 from ...schemas.goal import GoalCreateInternal, GoalRead
 from ...schemas.item_origin import ItemOrigin
+from ...schemas.message import MessageExtractionRead
 from ...schemas.task import TaskCreateInternal, TaskRead
+from ..briefing.schedule import user_zone
 from ..goals.context import format_goals_for_chat, load_open_goals
 from ..integrations.google_calendar import calendar_list_events, parse_calendar_event
 from ..integrations.token_refresh import get_valid_access_token
@@ -44,6 +48,24 @@ current_turn_origin: ContextVar[ItemOrigin | None] = ContextVar("current_turn_or
 def _agent_origin() -> dict[str, Any] | None:
     origin = current_turn_origin.get()
     return origin.as_json() if origin else None
+
+
+CREATE_TOOLS = ("create_task", "create_goal")
+
+
+async def mark_handled(db: AsyncSession, tool_name: str, arguments: dict) -> None:
+    """Records on the user turn that the assistant created, was refused or is waiting to create this
+    item (1.18), so memory extraction leaves it alone."""
+    origin = current_turn_origin.get()
+    title = str(arguments.get("title") or "").strip()
+    if tool_name not in CREATE_TOOLS or not title or origin is None or origin.message_id is None:
+        return
+    message = await crud_messages.get(db=db, id=origin.message_id, schema_to_select=MessageExtractionRead)
+    if message is None:
+        return
+    titles = message.get("handled_titles") or []
+    if title not in titles:
+        await crud_messages.update(db=db, object={"handled_titles": [*titles, title]}, id=origin.message_id)
 
 
 def _origin_suffix(row: dict[str, Any]) -> str:
@@ -110,14 +132,19 @@ async def _search_memory(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -
     return "\n".join(f"- {r.summary}" for r in records)
 
 
-def _parse_dt(value: Any, default: datetime) -> datetime:
+async def _user_zone(db: AsyncSession, user_id: uuid_pkg.UUID) -> tzinfo:
+    user = await crud_users.get(db=db, id=user_id)
+    return user_zone(user["timezone"]) if user else UTC
+
+
+def _parse_dt(value: Any, default: datetime, zone: tzinfo = UTC) -> datetime:
     if not value:
         return default
     try:
         parsed = datetime.fromisoformat(str(value))
     except ValueError:
         return default
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)  # the user's wall clock
 
 
 async def _read_calendar(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
@@ -127,8 +154,9 @@ async def _read_calendar(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -
     if not connection:
         return "No calendar is connected."
     now = datetime.now(UTC)
-    start = _parse_dt(args.get("start"), now)
-    end = _parse_dt(args.get("end"), start + timedelta(days=CALENDAR_DEFAULT_DAYS))
+    zone = await _user_zone(db, user_id)
+    start = _parse_dt(args.get("start"), now, zone)
+    end = _parse_dt(args.get("end"), start + timedelta(days=CALENDAR_DEFAULT_DAYS), zone)
     access_token = await get_valid_access_token(db, connection)
     events = await calendar_list_events(access_token, start, end)
     if not events:
@@ -146,8 +174,9 @@ async def _simulate_schedule(db: AsyncSession, user_id: uuid_pkg.UUID, args: dic
     connection = await crud_integration_connections.get(
         db=db, user_id=user_id, type="calendar", provider="google", revoked_at=None
     )
-    start = _parse_dt(args.get("start"), datetime.now(UTC))
-    end = _parse_dt(args.get("end"), start + timedelta(hours=SIMULATE_DEFAULT_HOURS))
+    zone = await _user_zone(db, user_id)
+    start = _parse_dt(args.get("start"), datetime.now(UTC), zone)
+    end = _parse_dt(args.get("end"), start + timedelta(hours=SIMULATE_DEFAULT_HOURS), zone)
     if not connection:
         return "No calendar is connected, so I can't check for conflicts — say so if you suggest a time."
     access_token = await get_valid_access_token(db, connection)
@@ -236,6 +265,7 @@ async def _create_task(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> 
         ),
         schema_to_select=TaskRead,
     )
+    await mark_handled(db, "create_task", args)
     return f"Created task “{created['title']}”."
 
 
@@ -266,6 +296,7 @@ async def _create_goal(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> 
         ),
         schema_to_select=GoalRead,
     )
+    await mark_handled(db, "create_goal", args)
     return f"Created goal “{created['title']}”."
 
 

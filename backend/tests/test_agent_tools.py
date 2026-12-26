@@ -88,6 +88,12 @@ class TestSearchMemory:
         search.assert_not_awaited()
 
 
+@pytest.fixture(autouse=True)
+def utc_user():
+    with patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"timezone": "UTC"})):
+        yield
+
+
 class TestReadCalendar:
     @pytest.mark.asyncio
     async def test_no_connection(self, mock_db):

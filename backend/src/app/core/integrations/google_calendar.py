@@ -120,6 +120,12 @@ def calendar_event_origin(event: dict[str, Any]) -> ItemOrigin:
     )
 
 
+def calendar_updated_at(event: dict[str, Any]) -> datetime | None:
+    """When the event was last written: what "tomorrow" in its description is relative to."""
+    updated = event.get("updated")
+    return datetime.fromisoformat(updated) if updated else None
+
+
 def parse_calendar_event(event: dict[str, Any]) -> str:
     summary = event.get("summary", "(no title)")
     description = event.get("description", "")

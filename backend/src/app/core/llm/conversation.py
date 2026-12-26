@@ -20,6 +20,7 @@ from ...crud.crud_messages import crud_messages
 from ...crud.crud_users import crud_users
 from ...schemas.message import BriefingPickDraft, ConversationReplyDraft, MessageRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
+from ..briefing.schedule import today_line
 from ..goals.context import format_goals_for_chat, load_open_goals
 from . import service
 from .provider import LlmMessage, LlmProviderResponseFormat
@@ -94,6 +95,8 @@ async def generate_conversation_reply(
     relevant = await search_similar_memories(db, user_id, recent[-1]["content"])
 
     messages = [LlmMessage(role="system", content=SYSTEM_PROMPT)]
+    if user := await crud_users.get(db=db, id=user_id):
+        messages.append(LlmMessage(role="system", content=today_line(user, datetime.now(UTC))))
     if relevant:
         memory_block = "\n".join(f"- {record.summary}" for record in relevant)
         messages.append(LlmMessage(role="system", content=f"Relevant remembered context:\n{memory_block}"))

@@ -3,7 +3,9 @@ for these; only the Pub/Sub client itself gets the SDK exception, see pubsub.py)
 """
 
 import base64
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.utils import getaddresses
 from html.parser import HTMLParser
 from typing import Any
 
@@ -128,18 +130,49 @@ def parse_gmail_message(message: dict[str, Any]) -> str:
     return "\n".join([f"From: {sender}", f"Subject: {subject}", "", body_text])
 
 
+@dataclass(frozen=True)
+class Recipients:
+    to: str
+    cc: str
+    account_address: str | None = None  # the connected Gmail address
+
+    def header(self) -> str:
+        # shortcut: a very long list is cut; the role is still worked out from all of it.
+        return "\n".join(f"{name}: {value[:1000]}" for name, value in (("To", self.to), ("Cc", self.cc)) if value)
+
+
+def gmail_recipients(message: dict[str, Any], account_address: str | None) -> Recipients:
+    headers = {h["name"].lower(): h["value"] for h in message.get("payload", {}).get("headers", [])}
+    return Recipients(to=headers.get("to", ""), cc=headers.get("cc", ""), account_address=account_address)
+
+
+def recipient_role(recipients: Recipients, own_addresses: list[str]) -> str | None:
+    """"to", "cc" or "neither"; None when the message has no recipient headers at all."""
+    if not recipients.to and not recipients.cc:
+        return None
+    own = {address.lower() for address in own_addresses}
+    for role, value in (("to", recipients.to), ("cc", recipients.cc)):
+        if any(address.lower() in own for _, address in getaddresses([value])):
+            return role
+    return "neither"
+
+
+def gmail_sent_at(message: dict[str, Any]) -> datetime | None:
+    internal_ms = message.get("internalDate")
+    return datetime.fromtimestamp(int(internal_ms) / 1000, UTC) if internal_ms else None
+
+
 def gmail_message_origin(message: dict[str, Any]) -> ItemOrigin:
     """Where a task/goal extracted from this message came from (1.17): ids, "Subject — From", the
     received time and a link to the thread. No body text — the excerpt comes from extraction."""
     headers = {h["name"]: h["value"] for h in message.get("payload", {}).get("headers", [])}
     label = " — ".join(part for part in (headers.get("Subject"), headers.get("From")) if part) or None
-    internal_ms = message.get("internalDate")
     thread_id = message.get("threadId")
     return ItemOrigin(
         kind="email",
         ref=message.get("id"),
         label=label,
-        occurred_at=datetime.fromtimestamp(int(internal_ms) / 1000, UTC) if internal_ms else None,
+        occurred_at=gmail_sent_at(message),
         url=f"https://mail.google.com/mail/u/0/#all/{thread_id}" if thread_id else None,
     )
 

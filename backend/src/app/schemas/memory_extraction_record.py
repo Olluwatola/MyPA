@@ -39,6 +39,10 @@ class ExtractedGoal(BaseModel):
     evidence: str | None = Field(
         default=None, description="The shortest verbatim phrase from the source that makes this a goal, <= 200 chars."
     )
+    asks_user: bool = Field(
+        default=False,
+        description="True only if this asks the user themselves, by name or as part of a group they are in.",
+    )
 
 
 class ExtractedPreference(BaseModel):
@@ -62,6 +66,10 @@ class ExtractedTaskCandidate(BaseModel):
     # The shortest verbatim phrase from the source that justifies it (1.17) — becomes origin.excerpt.
     evidence: str | None = Field(
         default=None, description="The shortest verbatim phrase from the source that makes this a task, <= 200 chars."
+    )
+    asks_user: bool = Field(
+        default=False,
+        description="True only if this asks the user themselves, by name or as part of a group they are in.",
     )
     # The LLM's pick from the numbered open-goal list in its prompt, and how sure it is.
     goal_ref: int | None = None

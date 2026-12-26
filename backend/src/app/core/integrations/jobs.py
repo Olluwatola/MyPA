@@ -33,15 +33,24 @@ from .dedup import is_item_unchanged, mark_item_synced
 from .gmail import (
     EMAIL_INGESTION_QUERY,
     GmailHistoryExpiredError,
+    Recipients,
     gmail_get_message,
     gmail_list_history,
     gmail_list_messages,
     gmail_message_origin,
+    gmail_recipients,
+    gmail_sent_at,
     gmail_watch,
     message_matches_ingestion_labels,
     parse_gmail_message,
 )
-from .google_calendar import calendar_event_origin, calendar_list_events, calendar_watch, parse_calendar_event
+from .google_calendar import (
+    calendar_event_origin,
+    calendar_list_events,
+    calendar_updated_at,
+    calendar_watch,
+    parse_calendar_event,
+)
 from .pubsub import ack_messages, pull_messages
 from .token_refresh import get_valid_access_token
 
@@ -99,6 +108,8 @@ async def _extract_item(
     *,
     embed: bool,
     origin: ItemOrigin,
+    sent_at: datetime | None = None,
+    recipients: Recipients | None = None,
 ) -> ExtractionOutcome:
     """The pipeline for one email or event, with its two audit rows: what was read and what was
     done. Ids and counts only."""
@@ -120,6 +131,8 @@ async def _extract_item(
         content=content,
         embed=embed,
         origin=origin,
+        sent_at=sent_at,
+        recipients=recipients,
     )
     await crud_ai_decision_logs.create(
         db=db,
@@ -244,6 +257,8 @@ async def process_gmail_notification(ctx: dict[str, Any], connection_id: str, ne
                     content,
                     embed=True,
                     origin=gmail_message_origin(message),
+                    sent_at=gmail_sent_at(message),
+                    recipients=gmail_recipients(message, connection["external_account_identifier"]),
                 )
                 await mark_item_synced(
                     db, connection["user_id"], "email", message_id, content, _first_record_id(outcome), existing_row
@@ -311,6 +326,7 @@ async def process_calendar_webhook(ctx: dict[str, Any], connection_id: str) -> N
                     content,
                     embed=False,
                     origin=calendar_event_origin(event),
+                    sent_at=calendar_updated_at(event),
                 )
                 if event_id is not None:
                     await mark_item_synced(
@@ -414,6 +430,8 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
                         content,
                         embed=True,
                         origin=gmail_message_origin(message),
+                        sent_at=gmail_sent_at(message),
+                        recipients=gmail_recipients(message, email_connection["external_account_identifier"]),
                     )
                     summaries.extend(("email", record["summary"]) for record in outcome.records)
                     await mark_item_synced(
@@ -470,6 +488,7 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
                         # them alongside the already-embedded email summaries.
                         embed=True,
                         origin=calendar_event_origin(event),
+                        sent_at=calendar_updated_at(event),
                     )
                     summaries.extend(("calendar", record["summary"]) for record in outcome.records)
                     if event_id is not None:

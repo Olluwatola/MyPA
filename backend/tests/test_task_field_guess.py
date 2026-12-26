@@ -130,7 +130,7 @@ class TestGuessTaskFields:
     async def test_decision_log_records_the_fields_actually_rated(self):
         _, _, mock_decision = await self._run(_task(), guess=TaskFieldGuess(urgency="high"))
         logged = mock_decision.create.call_args.kwargs["object"]
-        assert logged.prompt_version == "task_field_guess@1"
+        assert logged.prompt_version == "task_field_guess@2"
         assert logged.tools[0]["fields_rated"] == ["urgency"]
 
     @pytest.mark.asyncio
