@@ -52,6 +52,7 @@ class TestProcessNotionContentUpdated:
             patch(f"{MODULE}.resolve_user_for_page", new=AsyncMock(return_value=(uuid7(), "token"))),
             patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.record_notion_page_access", new=AsyncMock()) as mock_access,
+            patch(f"{MODULE}.masked_page_context", new=AsyncMock(return_value=(None, "page"))),
             patch(
                 f"{MODULE}.process_changed_block", new=AsyncMock(side_effect=[RuntimeError("boom"), None])
             ) as mock_process,

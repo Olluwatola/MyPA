@@ -78,7 +78,7 @@ class TestGenerateChatReplyRouting:
         return (
             patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"first_name": "Tola", "timezone": "UTC"})),
             patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=briefing)),
-            patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value={"content": "hello"})),
+            patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value={"content": "hello", "channel": "in_app"})),
             patch(f"{MODULE}.classify_intake", new=AsyncMock(return_value=route)),
             patch(f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="oneshot"))),  # noqa: E501
             patch(f"{MODULE}._run_agent_reply", new=AsyncMock(return_value=AgentResult(text="agent answer", steps=1))),

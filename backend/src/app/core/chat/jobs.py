@@ -35,7 +35,7 @@ async def _newest_interrupt(db: Any, user_id: uuid_pkg.UUID, conversation_id: uu
         db=db,
         user_id=user_id,
         conversation_id=conversation_id,
-        type="interrupt",
+        type__in=["interrupt", "task_confirmation"],
         sort_columns="seq",
         sort_orders="desc",
         limit=1,
@@ -86,7 +86,7 @@ async def run_chat_reply(ctx: dict[str, Any], user_id: str, conversation_id: str
             reply = ConversationReply(text=FAILED_REPLY)
 
         if reply.interrupt:
-            # The `ask` interrupt message is already stored by generate_chat_reply; publish that row.
+            # The question (ask or confirmation) is already stored by generate_chat_reply; publish that row.
             published = await _newest_interrupt(db, user_uuid, conversation_uuid)
         else:
             published = await crud_messages.create(

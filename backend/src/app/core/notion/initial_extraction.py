@@ -16,30 +16,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...crud.crud_notion_block_sync import crud_notion_block_sync
 from ...schemas.notion_block_sync import NotionBlockSyncCreateInternal
-from ..config import settings
 from ..goals.context import load_open_goals
-from ..llm.context import clamp_item
 from ..llm.notion_classification import classify_fresh_block
 from ..logger import logging
 from .audit import record_notion_classification_decision, record_notion_page_access
 from .client import NotionBlock, fetch_all_blocks_recursive
-from .edit_gate import item_to_create_action, render_full_page_text
+from .edit_gate import _is_actionable_candidate, item_to_create_action, masked_page_context
 from .persistence import persist_notion_block_outcome
 from .simhash import compute_simhash
 
 logger = logging.getLogger(__name__)
-
-# Block types that never carry an actionable commitment — skipped before the high-tier call on the
-# new-page path only (the edit path's 3-stage gate already filters trivial changes, so no pre-filter
-# there). shortcut: a task written AS a heading is skipped; upgrade if users report missed heading-tasks.
-_NON_ACTIONABLE_TYPES = frozenset(
-    {"divider", "heading_1", "heading_2", "heading_3", "image", "file", "video", "bookmark", "equation"}
-)
-
-
-def _is_actionable_candidate(block: NotionBlock) -> bool:
-    return bool(block.plain_text.strip()) and block.type not in _NON_ACTIONABLE_TYPES
-
 
 async def run_initial_extraction(db: AsyncSession, user_id: uuid_pkg.UUID, access_token: str, page_id: str) -> None:
     blocks = await fetch_all_blocks_recursive(access_token, page_id)
@@ -48,27 +34,26 @@ async def run_initial_extraction(db: AsyncSession, user_id: uuid_pkg.UUID, acces
         return
 
     # Summarized once per page (N-52), reused across every block's classification call.
-    page_context = await clamp_item(
-        render_full_page_text(blocks), user_id, max_tokens=settings.NOTION_MAX_PAGE_TOKENS
-    )
+    redactor, page_context = await masked_page_context(db, user_id, blocks)
     # Loaded once per page, so a confident task can be linked to one of them. A goal created from this
     # same page can't be linked (it doesn't exist yet) — open item N-29.
     open_goals = await load_open_goals(db, user_id)
 
     candidates = [block for block in blocks if _is_actionable_candidate(block)]
     results = await asyncio.gather(
-        *(classify_fresh_block(user_id, page_context, block, open_goals) for block in candidates),
+        *(classify_fresh_block(user_id, page_context, block, open_goals, redactor) for block in candidates),
         return_exceptions=True,
     )
 
-    classified_ids: set[str] = set()
+    # Blocks left without a watermark (call or save failed, or the daily cap): a later check retries them.
+    failed_ids: set[str] = set()
     for block, result in zip(candidates, results, strict=True):
         if isinstance(result, BaseException):
             logger.error(
                 f"Notion new-page classification failed for block {block.id} on page {page_id}", exc_info=result
             )
+            failed_ids.add(block.id)
             continue
-        classified_ids.add(block.id)
         # Items-only: a new page never escalates — insufficient_context is treated as not-actionable.
         actions = (
             [item_to_create_action(item, open_goals) for item in result.items]
@@ -83,16 +68,19 @@ async def run_initial_extraction(db: AsyncSession, user_id: uuid_pkg.UUID, acces
             )
         except Exception:
             logger.exception(f"Failed to persist Notion initial-extraction outcome for block {block.id}")
+            await db.rollback()
+            failed_ids.add(block.id)
             continue
 
-    # Every block NOT successfully classified (pre-filtered, or its call errored) still gets a
-    # watermark, so the edit path treats its next real edit as a known block, not a brand-new one.
+    # Pre-filtered blocks get a watermark too, so the edit path treats their next edit as a known block.
+    candidate_ids = {block.id for block in candidates}
     for block in blocks:
-        if block.id not in classified_ids:
+        if block.id not in candidate_ids and block.id not in failed_ids:
             try:
                 await _write_watermark(db, user_id, page_id, block)
             except Exception:
                 logger.exception(f"Failed to write initial watermark for block {block.id}")
+                await db.rollback()
                 continue
 
 

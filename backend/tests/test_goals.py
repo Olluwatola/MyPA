@@ -300,6 +300,7 @@ class TestEraseGoal:
         mock_db.execute = AsyncMock()
         with (
             patch(f"{MODULE}.crud_goals") as mock_crud,
+            patch("src.app.core.items.deletion.crud_goals", new=mock_crud),
             patch(f"{MODULE}.queue") as mock_queue,
         ):
             mock_crud.get = AsyncMock(return_value=goal)

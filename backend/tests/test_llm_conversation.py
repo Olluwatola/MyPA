@@ -56,7 +56,7 @@ class TestGenerateConversationReply:
         get_kwargs = mock_crud.get_multi.call_args.kwargs
         assert get_kwargs["conversation_id"] == conversation_id
         assert get_kwargs["user_id"] == user_id
-        assert get_kwargs["type"] == "text"
+        assert get_kwargs["type__in"] == ["text", "task_confirmation"]
         assert get_kwargs["sort_columns"] == "seq"
 
         call_kwargs = mock_llm_service.complete.call_args.kwargs

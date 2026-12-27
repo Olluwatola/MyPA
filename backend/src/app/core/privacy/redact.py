@@ -152,7 +152,10 @@ class Redactor:
         return counts
 
     def restored_labels(self) -> list[str]:
-        return sorted(token.strip("<>") for token in self._restored)
+        """Labels put back since the last call: one Redactor can span several model calls."""
+        labels = sorted(token.strip("<>") for token in self._restored)
+        self._restored.clear()
+        return labels
 
 
 def backup_scan(masked: str) -> int:

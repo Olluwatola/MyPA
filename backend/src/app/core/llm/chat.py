@@ -49,7 +49,7 @@ ASK_CALLBACK_PREFIX = "agi:"  # agent interrupt (ask_user) Telegram callbacks (F
 # The chat-agent's prompt + procedure version (plan §4 / D-11): bump when the agent system
 # prompt, the intake/plan/verify procedure, or the tool catalogue changes meaningfully, so every
 # agent run in `ai_decision_log` traces to the exact behaviour that produced it.
-AGENT_PROMPT_VERSION = "chat-agent@3"
+AGENT_PROMPT_VERSION = "chat-agent@4"
 
 AGENT_SYSTEM_PROMPT = (
     "You are MyPA, a helpful personal assistant chatting with the user over a messaging channel. "
@@ -63,13 +63,16 @@ AGENT_SYSTEM_PROMPT = (
     "Before you suggest a specific time, or a change to the user's schedule or priorities, simulate it first — "
     "check for calendar conflicts with simulate_schedule and weigh it against their goals — and offer the "
     "lowest-risk option, noting the trade-off. "
+    "To delete a task or goal use delete_items, and restore_item to bring one back. Never use complete_task "
+    "or update_goal_status when asked to delete. "
     "Keep replies conversational and concise, and weigh the user's open goals when they ask what to focus on."
 )
 
 INTAKE_SYSTEM_PROMPT = (
     "Classify how to handle the user's latest message. "
     "'simple' — casual chat, greetings, or questions needing none of the user's data. "
-    "'agent' — needs a single look-up or a single change to the user's tasks, goals, calendar, or memory. "
+    "'agent' — needs a single look-up or a single change to the user's tasks, goals, calendar, or memory "
+    "(including deleting one or bringing it back, however briefly it is said). "
     "'plan' — a multi-step request, or one whose steps depend on each other (do X then Y, reorganise several "
     "things, plan the day across tasks and the calendar). "
     "If unsure between agent and plan, choose 'plan'; if unsure whether any of the user's data is needed, "
@@ -165,10 +168,13 @@ async def generate_chat_reply(
     )
     assert conversation is not None, "conversation vanished between the user turn and the reply"
     turn = await bind_turn_origin(db, user_id, conversation_id)
+    channel: MessageChannel = turn["channel"] if turn else "in_app"
 
     if conversation["kind"] == "clarification":
         outcome = await _run_clarification_reply(db, user_id, conversation, on_step=on_step)
-        return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=None, route="agent")
+        return await _finish_agent_outcome(
+            db, user_id, conversation_id, outcome, briefing=None, route="agent", channel=channel
+        )
 
     user = await crud_users.get(db=db, id=user_id)
     briefing = await load_todays_briefing(db, user, datetime.now(UTC)) if user else None
@@ -187,10 +193,12 @@ async def generate_chat_reply(
     outcome = await _run_agent_reply(
         db, user_id, conversation_id, user, briefing, latest, plan=route == "plan", on_step=on_step
     )
-    # A Telegram confirm is answerable, so extraction leaves the item to it; an in-app one is not yet.
-    if isinstance(outcome, AgentSuspended) and outcome.kind == "confirm" and turn and turn["channel"] == "telegram":
+    # The question is answerable, so extraction leaves the item to it.
+    if isinstance(outcome, AgentSuspended) and outcome.kind == "confirm":
         await mark_handled(db, outcome.tool_name, outcome.arguments)
-    return await _finish_agent_outcome(db, user_id, conversation_id, outcome, briefing=briefing, route=route)
+    return await _finish_agent_outcome(
+        db, user_id, conversation_id, outcome, briefing=briefing, route=route, channel=channel
+    )
 
 
 async def _finish_agent_outcome(
@@ -201,6 +209,7 @@ async def _finish_agent_outcome(
     *,
     briefing: dict[str, Any] | None,
     route: IntakeKind,
+    channel: MessageChannel,
 ) -> ConversationReply:
     """Shared tail for every agent run: a suspension persists the paused run and replies with the
     confirm keyboard (the resume job picks it up on the tap); a completed run is logged and its text
@@ -220,7 +229,13 @@ async def _finish_agent_outcome(
         if outcome.kind == "ask":
             markup = await post_interrupt(db, user_id, conversation_id, run["id"], outcome)
             return ConversationReply(text=outcome.question, briefing=briefing, reply_markup=markup, interrupt=True)
-        return ConversationReply(text=outcome.label, briefing=briefing, reply_markup=confirm_keyboard(run["id"]))
+        await post_confirmation(db, user_id, conversation_id, run["id"], outcome, channel)
+        return ConversationReply(
+            text=outcome.label,
+            briefing=briefing,
+            reply_markup=confirmation_keyboard(run["id"], outcome),
+            interrupt=True,
+        )
     await record_agent_decision(db, user_id, conversation_id, outcome, route=route)
     return ConversationReply(text=outcome.text, briefing=briefing)
 
@@ -271,6 +286,74 @@ async def post_interrupt(
     return ask_keyboard(run_id, options, outcome.multiselect)
 
 
+async def post_confirmation(
+    db: AsyncSession,
+    user_id: uuid_pkg.UUID,
+    conversation_id: uuid_pkg.UUID,
+    run_id: uuid_pkg.UUID,
+    outcome: AgentSuspended,
+    channel: MessageChannel,
+) -> dict[str, Any]:
+    """Store the `task_confirmation` message for a paused write (the one record for web and Telegram,
+    1.19) and return it. Code assigns the option ids: y/n/a, or "1".."n" plus "0" for none."""
+    if outcome.multiselect:
+        options = [FeedOption(id=str(i), label=label) for i, label in enumerate(outcome.options, start=1)]
+        options.append(FeedOption(id="0", label=outcome.keep_label))
+    else:
+        options = [FeedOption(id="y", label="Yes"), FeedOption(id="n", label="No")]
+        if outcome.allow_always:
+            options.append(FeedOption(id="a", label="Always"))
+    message: dict[str, Any] = await crud_messages.create(
+        db=db,
+        object=MessageCreateInternal(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            role="assistant",
+            type="task_confirmation",
+            channel=channel,
+            content=outcome.label,
+            options=options,
+            payload=InterruptPayload(multiselect=outcome.multiselect),
+            agent_run_id=run_id,
+        ),
+        schema_to_select=MessageRead,
+    )
+    await record_approval(db, user_id, conversation_id, run_id, outcome.tool_name, "awaiting")
+    return message
+
+
+def confirmation_keyboard(run_id: uuid_pkg.UUID, outcome: AgentSuspended) -> dict[str, Any]:
+    """The Telegram keyboard matching `post_confirmation`'s options."""
+    if not outcome.multiselect:
+        return confirm_keyboard(run_id, allow_always=outcome.allow_always)
+    options = [FeedOption(id=str(i), label=label) for i, label in enumerate(outcome.options, start=1)]
+    options.append(FeedOption(id="0", label=outcome.keep_label))
+    return ask_keyboard(run_id, options, True)
+
+
+async def record_approval(
+    db: AsyncSession,
+    user_id: uuid_pkg.UUID,
+    conversation_id: uuid_pkg.UUID,
+    run_id: uuid_pkg.UUID,
+    tool_name: str,
+    approval: str,
+) -> None:
+    """Decision log: a write was asked about (awaiting) or answered (approved, refused, always,
+    expired). Ids and outcomes only."""
+    await crud_ai_decision_logs.create(
+        db=db,
+        object=AiDecisionLogCreateInternal(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            prompt_version=AGENT_PROMPT_VERSION,
+            steps=0,
+            verified=False,
+            tools=[{"tool": tool_name, "run_id": str(run_id), "approval": approval}],
+        ),
+    )
+
+
 async def record_agent_decision(
     db: AsyncSession,
     user_id: uuid_pkg.UUID,
@@ -310,14 +393,14 @@ async def load_tool_grants(db: AsyncSession, user_id: uuid_pkg.UUID) -> frozense
     return frozenset(row["tool_name"] for row in result["data"])  # type: ignore[union-attr]
 
 
-def confirm_keyboard(run_id: uuid_pkg.UUID) -> dict[str, Any]:
+def confirm_keyboard(run_id: uuid_pkg.UUID, *, allow_always: bool = True) -> dict[str, Any]:
     """Telegram inline keyboard for a pending write confirmation: `agr:<run id>:<y|n|a>`
     (~42 bytes, under Telegram's 64-byte callback limit). Telegram-shaped until F1.2."""
     row = [
         ("✅ Yes", f"{AGENT_CONFIRM_PREFIX}{run_id}:y"),
         ("❌ No", f"{AGENT_CONFIRM_PREFIX}{run_id}:n"),
         ("♾ Always", f"{AGENT_CONFIRM_PREFIX}{run_id}:a"),
-    ]
+    ][: 3 if allow_always else 2]
     return {"inline_keyboard": [[{"text": text, "callback_data": data} for text, data in row]]}
 
 

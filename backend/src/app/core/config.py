@@ -260,6 +260,7 @@ class TaskSettings(BaseSettings):
     TASK_DEDUP_SIMILARITY_THRESHOLD: float = 0.85
     # 1.18: how close a title must be to one the assistant already handled in that message.
     HANDLED_TITLE_SIMILARITY: float = 0.75
+    CONFIRMATION_TTL_HOURS: int = 24  # an unanswered write confirmation expires (1.19)
     TASK_DEDUP_LOOKBACK_DAYS: int = 60
     # Upper bound on how many existing tasks one dedup pass compares against (newest first).
     TASK_DEDUP_MAX_EXISTING_TASKS: int = 500

@@ -47,8 +47,9 @@ def compute_simhash(text: str, hash_bits: int = DEFAULT_HASH_BITS) -> int:
     for bit in range(hash_bits):
         if weights[bit] > 0:
             result |= 1 << bit
-    return result
+    # The column is a signed BigInteger.
+    return result - (1 << hash_bits) if result >> (hash_bits - 1) else result
 
 
 def hamming_distance(a: int, b: int) -> int:
-    return bin(a ^ b).count("1")
+    return bin((a ^ b) & ((1 << DEFAULT_HASH_BITS) - 1)).count("1")

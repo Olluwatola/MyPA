@@ -15,16 +15,15 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastcrud import PaginatedListResponse, compute_offset, paginated_response
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.db.database import async_get_db
 from ...core.exceptions.http_exceptions import ForbiddenException, NotFoundException
+from ...core.items.deletion import delete_item
 from ...core.items.sticky import GOAL_STICKY_FLAGS, manual_edit_flags
 from ...core.utils import queue
 from ...core.utils.etag import with_etag
 from ...crud.crud_goals import crud_goals
-from ...models.task import Task
 from ...schemas.goal import (
     GoalCreate,
     GoalCreateInternal,
@@ -160,15 +159,9 @@ async def erase_goal(
 ) -> dict[str, str]:
     await _get_owned_goal(db, goal_id, current_user)
 
-    # Soft delete doesn't fire the FK's ON DELETE SET NULL, so tasks linked to this goal
-    # are un-linked here. Plain SQLAlchemy, not FastCRUD: FastCRUD's update raises when
-    # 0 rows match, and a goal with no tasks is normal. Committed together with the soft
-    # delete below (same session).
-    await db.execute(update(Task).where(Task.goal_id == goal_id).values(goal_id=None))
-
     # Soft delete only. The notion_block_link row is deliberately kept and Notion is never
     # written to — deleting a goal never changes Notion.
-    await crud_goals.delete(db=db, id=goal_id)
+    await delete_item(db, "goal", goal_id)
     return {"message": "Goal deleted."}
 
 

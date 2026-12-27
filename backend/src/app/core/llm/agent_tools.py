@@ -29,8 +29,9 @@ from ..briefing.schedule import user_zone
 from ..goals.context import format_goals_for_chat, load_open_goals
 from ..integrations.google_calendar import calendar_list_events, parse_calendar_event
 from ..integrations.token_refresh import get_valid_access_token
+from ..items.deletion import delete_item, undelete_item
 from ..utils import queue
-from .agent import Tool, ToolActionFailed
+from .agent import Prepared, Tool, ToolActionFailed
 from .provider import ToolDefinition
 from .retrieval import search_similar_memories
 
@@ -324,6 +325,93 @@ async def _link_task_to_goal(db: AsyncSession, user_id: uuid_pkg.UUID, args: dic
     return f"Linked “{task['title']}” to goal “{goal['title']}”."
 
 
+MATCH_LIMIT = 9  # the most titles one question lists
+# shortcut: matches within the 1000 newest items; search in SQL if a user ever has more.
+MATCH_SCAN_LIMIT = 1000
+
+
+async def _match_for_change(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict, *, restore: bool) -> Prepared:
+    """The items a delete (live ones) or restore (deleted ones, newest first) would touch. Writes one
+    `ai_access_audit` row per matched item."""
+    item_type = args.get("item_type")
+    query = (args.get("query") or "").strip()
+    if item_type not in ("task", "goal") or not (query or restore):
+        raise ToolActionFailed("Provide item_type (task or goal) and part of the title.")
+    crud: Any = crud_tasks if item_type == "task" else crud_goals
+    result = await crud.get_multi(
+        db=db, user_id=user_id, is_deleted=restore, limit=MATCH_SCAN_LIMIT,
+        schema_to_select=TaskRead if item_type == "task" else GoalRead, return_total_count=False,
+        sort_columns="deleted_at" if restore else "created_at", sort_orders="desc",
+    )
+    noun = f"deleted {item_type}" if restore else item_type
+    matches = _match(list(result["data"]), query)
+    if not query:
+        matches = matches[:MATCH_LIMIT]
+    if not matches:
+        raise ToolActionFailed(f"No {noun} matches “{query}”.")
+    if len(matches) > MATCH_LIMIT:
+        raise ToolActionFailed(f"More than {MATCH_LIMIT} {noun}s match “{query}”. Ask the user to narrow it down.")
+    for item in matches:
+        await crud_ai_access_audits.create(
+            db=db,
+            object=AiAccessAuditCreateInternal(
+                user_id=user_id, actor="chat_agent", source_type=item_type, source_id=item["id"],
+                purpose=f"agent asked to {'restore' if restore else 'delete'} item",
+            ),
+        )
+    verb = "Bring back" if restore else "Delete"
+    label = (
+        f"{verb} {item_type} “{matches[0]['title'][:60]}”?"
+        if len(matches) == 1
+        else f"Which {item_type}s should I {'bring back' if restore else 'delete'}?"
+    )
+    return Prepared(
+        label=label,
+        ids=[str(item["id"]) for item in matches],
+        titles=[item["title"][:60] for item in matches],
+        keep_label="Leave them deleted" if restore else "Keep them all",
+    )
+
+
+async def _change_items(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict, *, restore: bool) -> str:
+    """Acts on the ids the user approved, and only those."""
+    item_type = args["item_type"]
+    crud: Any = crud_tasks if item_type == "task" else crud_goals
+    titles = []
+    for raw_id in args.get("ids") or []:
+        item = await crud.get(db=db, id=uuid_pkg.UUID(raw_id), user_id=user_id, is_deleted=restore)
+        if not item:
+            continue
+        await (undelete_item if restore else delete_item)(db, item_type, item["id"])
+        titles.append(f"“{item['title']}”")
+    if not titles:
+        raise ToolActionFailed(f"Nothing to {'restore' if restore else 'delete'}: already done.")
+    # Without this the model asks again about the ones the user left unticked.
+    note = " The user chose exactly these: anything else that matched was left on purpose, so don't ask about it."
+    if restore and item_type == "goal":
+        note += " Tasks that were unlinked when it was deleted stay unlinked: tell the user."
+    return f"{'Restored' if restore else 'Deleted'} {item_type} {', '.join(titles)}.{note}"
+
+
+async def _delete_items(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
+    return await _change_items(db, user_id, args, restore=False)
+
+
+async def _restore_item(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
+    return await _change_items(db, user_id, args, restore=True)
+
+
+def _change_parameters(query_help: str) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "item_type": {"type": "string", "enum": ["task", "goal"]},
+            "query": {"type": "string", "description": query_help},
+        },
+        "required": ["item_type", "query"],
+    }
+
+
 async def _get_item_origin(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
     """Where one task or goal came from (1.17): its recorded origin plus the remembered summary of the
     source, all from the database — no live Gmail/Calendar fetch. Each call writes one
@@ -546,6 +634,32 @@ WRITE_TOOLS: list[Tool] = [
         handler=_link_task_to_goal,
         writes=True,
         confirm_label=lambda a: f"Link task “{a.get('task_query', '')}” to goal “{a.get('goal_query', '')}”?",
+    ),
+    Tool(
+        definition=ToolDefinition(
+            name="delete_items",
+            description=(
+                "Delete the user's tasks or goals whose title contains the query. The app shows the matches "
+                "and asks the user which to delete, so call it straight away instead of asking yourself."
+            ),
+            parameters=_change_parameters("A word or substring of the title, e.g. 'gym'."),
+        ),
+        handler=_delete_items,
+        writes=True,
+        prepare=lambda db, user_id, args: _match_for_change(db, user_id, args, restore=False),
+    ),
+    Tool(
+        definition=ToolDefinition(
+            name="restore_item",
+            description=(
+                "Bring back a deleted task or goal ('bring it back', 'undo that delete'). The app asks the "
+                "user to confirm."
+            ),
+            parameters=_change_parameters("Part of the deleted title, or empty for the most recently deleted."),
+        ),
+        handler=_restore_item,
+        writes=True,
+        prepare=lambda db, user_id, args: _match_for_change(db, user_id, args, restore=True),
     ),
 ]
 

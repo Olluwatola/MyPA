@@ -21,11 +21,11 @@ from ..config import settings
 from ..crypto import decrypt_token
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
-from ..llm.context import clamp_item
+from ..llm.service import BudgetExceededError
 from ..logger import logging
 from .audit import record_notion_page_access
 from .client import fetch_all_blocks_recursive, search_accessible_pages
-from .edit_gate import process_changed_block, render_full_page_text
+from .edit_gate import masked_page_context, process_changed_block
 from .initial_extraction import run_initial_extraction
 from .resolution import resolve_user_for_page
 
@@ -42,6 +42,8 @@ async def run_notion_initial_extraction(ctx: dict[str, Any], page_id: str) -> No
 
         try:
             await run_initial_extraction(db, user_id, access_token, page_id)
+        except BudgetExceededError:
+            logger.info(f"Daily cap reached; Notion page {page_id} waits for a later check.")
         except Exception as exc:
             logger.exception(f"run_notion_initial_extraction failed for page {page_id}")
             raise Retry(defer=_retry_delay_seconds(ctx.get("job_try", 1))) from exc
@@ -62,17 +64,22 @@ async def process_notion_content_updated(ctx: dict[str, Any], page_id: str, upda
             raise Retry(defer=_retry_delay_seconds(ctx.get("job_try", 1))) from exc
         await record_notion_page_access(db, user_id, page_id)  # one access-audit row per page read (§5.3)
 
-        # Render + summarize the page ONCE per event (N-52, 1.10.10), reused across every block.
-        page_context = await clamp_item(
-            render_full_page_text(full_page_blocks), user_id, max_tokens=settings.NOTION_MAX_PAGE_TOKENS
-        )
+        # Mask, render + summarize the page ONCE per event (N-52, 1.10.10), reused across every block.
         redis = ctx["redis"]
-        for block_id in updated_block_ids:
-            try:
-                await process_changed_block(db, redis, user_id, page_id, block_id, full_page_blocks, page_context)
-            except Exception:
-                logger.exception(f"Failed to process changed Notion block {block_id} on page {page_id}")
-                continue
+        try:
+            redactor, page_context = await masked_page_context(db, user_id, full_page_blocks)
+            for block_id in updated_block_ids:
+                try:
+                    await process_changed_block(
+                        db, redis, user_id, page_id, block_id, full_page_blocks, page_context, redactor
+                    )
+                except BudgetExceededError:
+                    raise
+                except Exception:
+                    logger.exception(f"Failed to process changed Notion block {block_id} on page {page_id}")
+                    await db.rollback()
+        except BudgetExceededError:
+            logger.info(f"Daily cap reached; the rest of Notion page {page_id} waits for a later check.")
 
 
 async def _active_notion_user_ids(db: Any, window_days: int) -> set[uuid_pkg.UUID]:
@@ -125,6 +132,7 @@ async def reconcile_notion_pages(ctx: dict[str, Any]) -> None:
                 await reconcile_notion_connection(db, redis, connection)
             except Exception:
                 logger.exception(f"Notion reconciliation failed for connection {connection['id']}")
+                await db.rollback()
                 continue
 
 
@@ -157,28 +165,50 @@ async def reconcile_notion_connection(db: Any, redis: Any, connection: dict[str,
             await crud_notion_shared_page.update(db=db, object={"revoked_at": datetime.now(UTC)}, id=tracked["id"])
 
     tracked_page_ids = {tracked["notion_page_id"] for tracked in tracked_pages}
-    for page_id in live_page_ids - tracked_page_ids:
-        await crud_notion_shared_page.create(
-            db=db,
-            object=NotionSharedPageCreateInternal(
-                user_id=user_id, notion_page_id=page_id, granted_at=datetime.now(UTC)
-            ),
-        )
+    await sync_shared_pages(db, user_id, live_page_ids - tracked_page_ids)
 
-    for page_id in live_page_ids:
-        try:
-            full_page_blocks = await fetch_all_blocks_recursive(access_token, page_id)
-        except Exception:
-            logger.exception(f"Reconciliation: failed to fetch blocks for page {page_id}")
-            continue
-        await record_notion_page_access(db, user_id, page_id)  # one access-audit row per page read (§5.3)
-
-        page_context = await clamp_item(
-            render_full_page_text(full_page_blocks), user_id, max_tokens=settings.NOTION_MAX_PAGE_TOKENS
-        )
-        for block in full_page_blocks:
+    try:
+        for page_id in live_page_ids:
             try:
-                await process_changed_block(db, redis, user_id, page_id, block.id, full_page_blocks, page_context)
+                full_page_blocks = await fetch_all_blocks_recursive(access_token, page_id)
             except Exception:
-                logger.exception(f"Reconciliation: failed to process block {block.id} on page {page_id}")
+                logger.exception(f"Reconciliation: failed to fetch blocks for page {page_id}")
                 continue
+            await record_notion_page_access(db, user_id, page_id)  # one access-audit row per page read (§5.3)
+
+            try:
+                redactor, page_context = await masked_page_context(db, user_id, full_page_blocks)
+                for block in full_page_blocks:
+                    try:
+                        await process_changed_block(
+                            db, redis, user_id, page_id, block.id, full_page_blocks, page_context, redactor
+                        )
+                    except BudgetExceededError:
+                        raise
+                    except Exception:
+                        logger.exception(f"Reconciliation: failed to process block {block.id} on page {page_id}")
+                        await db.rollback()
+            except BudgetExceededError:
+                raise
+            except Exception:
+                logger.exception(f"Reconciliation: failed to process page {page_id}")
+                await db.rollback()
+    except BudgetExceededError:
+        # Unmarked blocks are picked up by the next daily or pre-briefing check.
+        logger.info(f"Daily cap reached; Notion check for user {user_id} stops here.")
+
+
+async def sync_shared_pages(db: Any, user_id: uuid_pkg.UUID, page_ids: set[str]) -> None:
+    """Tracks each page Notion now lists: a page revoked earlier is un-revoked, not inserted again."""
+    granted_at = datetime.now(UTC)
+    for page_id in page_ids:
+        existing = await crud_notion_shared_page.get(db=db, user_id=user_id, notion_page_id=page_id)
+        if not existing:
+            await crud_notion_shared_page.create(
+                db=db,
+                object=NotionSharedPageCreateInternal(user_id=user_id, notion_page_id=page_id, granted_at=granted_at),
+            )
+        elif existing["revoked_at"] is not None:
+            await crud_notion_shared_page.update(
+                db=db, object={"revoked_at": None, "granted_at": granted_at}, id=existing["id"]
+            )

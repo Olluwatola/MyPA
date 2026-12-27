@@ -27,6 +27,12 @@ _NEVER = frozenset(
     "subject user assistant".split()
 )
 
+# Verbs that open a to-do line and are also surnames: masked only after a title ("Mr Call"), or the
+# model loses the action ("Call Bola" would go out as one name).
+_TASK_VERBS = frozenset(
+    "ask book call contact email invite meet message pay ping remind reply see send tell text thank visit".split()
+)
+
 # Titles and relations: a listed word right after one of these is a name.
 _CUES = frozenset(
     "dr mr mrs ms miss mx prof mother father mom mum dad brother sister son daughter wife husband aunt uncle "
@@ -123,7 +129,7 @@ def find_names(text: str) -> list[tuple[int, int]]:
 
     found = [False] * len(words)
     for i, w in enumerate(words):
-        if not name_shaped(w) or len(w.key) < 2 or w.key in _NEVER:
+        if not name_shaped(w) or len(w.key) < 2 or w.key in _NEVER or (w.key in _TASK_VERBS and not cue_before(i)):
             continue
         ordinary, listed, cued = is_common(w), w.key in names, cue_before(i)
         found[i] = (
@@ -139,7 +145,7 @@ def find_names(text: str) -> list[tuple[int, int]]:
     while grew:
         grew = False
         for i, w in enumerate(words):
-            if found[i] or not (w.shape == "initial" or (name_shaped(w) and w.key not in _NEVER)):
+            if found[i] or not (w.shape == "initial" or (name_shaped(w) and w.key not in _NEVER | _TASK_VERBS)):
                 continue
             if w.shape != "initial" and is_common(w) and w.key not in names:
                 continue

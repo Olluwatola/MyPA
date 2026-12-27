@@ -18,6 +18,7 @@ from ...core.briefing.picks import record_briefing_pick
 from ...core.db.database import async_get_db
 from ...core.exceptions.http_exceptions import BadRequestException, ForbiddenException, NotFoundException
 from ...core.feed.resolution import resolve_message
+from ...core.llm.approvals import answer_confirmation
 from ...core.utils import queue
 from ...core.utils.etag import with_etag
 from ...crud.crud_messages import crud_messages
@@ -87,6 +88,8 @@ async def write_feed_response(
     message = await _get_owned_message(db, message_id, current_user)
     if message["type"] == "interrupt":
         return await _answer_interrupt(db, current_user, message, body)
+    if message["type"] == "task_confirmation":
+        return await _answer_confirmation(db, current_user, message, body)
     if message["type"] != "briefing":
         raise BadRequestException("This message can't be answered.")
 
@@ -103,6 +106,34 @@ async def write_feed_response(
         raise BadRequestException(PICK_ERRORS[outcome])
 
     current = await crud_messages.get(db=db, id=message_id, schema_to_select=MessageRead)
+    return {"accepted": outcome == "accepted", "message": current}
+
+
+async def _answer_confirmation(
+    db: AsyncSession, current_user: dict, message: dict[str, Any], body: FeedResponseCreate
+) -> dict[str, Any]:
+    """Approve or refuse a paused write with its buttons; typed text is never an approval."""
+    if body.text is not None or message["agent_run_id"] is None:
+        raise BadRequestException("Use the buttons to answer this.")
+    multiselect = bool((message["payload"] or {}).get("multiselect"))
+    if multiselect != (body.option_ids is not None):
+        raise BadRequestException("That doesn't answer this question.")
+
+    outcome: str = "already_answered"
+    if message["resolved_at"] is None:
+        outcome = await answer_confirmation(
+            db,
+            current_user["id"],
+            message["agent_run_id"],
+            option_id=body.option_id,
+            option_ids=body.option_ids,
+            channel="in_app",
+            queue=queue.pool,
+        )
+    if outcome == "invalid":
+        raise BadRequestException("That option isn't on this question.")
+
+    current = await crud_messages.get(db=db, id=message["id"], schema_to_select=MessageRead)
     return {"accepted": outcome == "accepted", "message": current}
 
 

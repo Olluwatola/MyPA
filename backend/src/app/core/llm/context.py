@@ -86,7 +86,7 @@ async def assemble_history(
         db=db,
         conversation_id=conversation["id"],
         user_id=user_id,
-        type="text",
+        type__in=["text", "task_confirmation"],
         sort_columns="seq",
         sort_orders="desc",
         limit=settings.CHAT_HISTORY_SCAN_LIMIT,

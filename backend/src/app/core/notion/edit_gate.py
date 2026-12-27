@@ -15,11 +15,14 @@ from ...crud.crud_goals import crud_goals
 from ...crud.crud_notion_block_link import crud_notion_block_link
 from ...crud.crud_notion_block_sync import crud_notion_block_sync
 from ...crud.crud_tasks import crud_tasks
+from ...crud.crud_users import crud_users
 from ...schemas.notion_block_sync import NotionBlockSyncCreateInternal
 from ...schemas.notion_classification import NotionExtractedItem
 from ..config import settings
 from ..goals.context import load_open_goals, resolve_goal_link
+from ..llm.context import clamp_item
 from ..llm.notion_classification import classify_fresh_block, reclassify_anchored_block
+from ..privacy.redact import Redactor
 from .audit import record_notion_classification_decision
 from .clarification import escalate_insufficient_context
 from .client import NotionBlock
@@ -52,6 +55,31 @@ def item_to_create_action(item: NotionExtractedItem, open_goals: list[dict[str, 
 
 def render_full_page_text(full_page_blocks: list[NotionBlock]) -> str:
     return "\n".join(block.plain_text for block in full_page_blocks if block.plain_text)
+
+
+# Block types that never carry an actionable commitment — skipped before the high-tier call.
+# shortcut: a task written AS a heading is skipped; upgrade if users report missed heading-tasks.
+_NON_ACTIONABLE_TYPES = frozenset(
+    {"divider", "heading_1", "heading_2", "heading_3", "image", "file", "video", "bookmark", "equation"}
+)
+
+
+def _is_actionable_candidate(block: NotionBlock) -> bool:
+    if block.type == "to_do" and block.raw.get("to_do", {}).get("checked"):
+        return False  # already done: no task to create
+    return bool(block.plain_text.strip()) and block.type not in _NON_ACTIONABLE_TYPES
+
+
+async def masked_page_context(
+    db: AsyncSession, user_id: uuid_pkg.UUID, blocks: list[NotionBlock]
+) -> tuple[Redactor, str]:
+    """One token map per page event. The page is masked before it is summarized (N-52), since the
+    summary is itself a model call."""
+    user = await crud_users.get(db=db, id=user_id)
+    own_name = f"{user.get('first_name') or ''} {user.get('last_name') or ''}".strip() if user else None
+    redactor = Redactor(own_name, [user["email"]] if user and user.get("email") else [])
+    text = redactor.redact(render_full_page_text(blocks))
+    return redactor, await clamp_item(text, user_id, max_tokens=settings.NOTION_MAX_PAGE_TOKENS)
 
 
 async def _existing_links(db: AsyncSession, user_id: uuid_pkg.UUID, notion_block_id: str) -> list[dict[str, Any]]:
@@ -90,9 +118,10 @@ async def _handle_fresh_classification(
     notion_block_sync_id: uuid_pkg.UUID,
     full_page_text: str,
     target_block: NotionBlock,
+    redactor: Redactor,
 ) -> None:
     open_goals = await load_open_goals(db, user_id)
-    result = await classify_fresh_block(user_id, full_page_text, target_block, open_goals)
+    result = await classify_fresh_block(user_id, full_page_text, target_block, open_goals, redactor)
     created = 0
 
     if result.outcome == "not_actionable":
@@ -124,10 +153,13 @@ async def _handle_anchored_classification(
     full_page_text: str,
     target_block: NotionBlock,
     existing_links: list[dict[str, Any]],
+    redactor: Redactor,
 ) -> None:
     existing_items = await _existing_items_for_prompt(db, existing_links)
     open_goals = await load_open_goals(db, user_id)
-    result = await reclassify_anchored_block(user_id, full_page_text, target_block, existing_items, open_goals)
+    result = await reclassify_anchored_block(
+        user_id, full_page_text, target_block, existing_items, open_goals, redactor
+    )
 
     actions: list[NotionPersistenceAction] = []
     for outcome in result.existing_items:
@@ -186,10 +218,11 @@ async def process_changed_block(
     block_id: str,
     full_page_blocks: list[NotionBlock],
     page_context: str,
+    redactor: Redactor,
 ) -> None:
     """One call per changed block — never batched (a deliberate, confirmed override of
     PRD §6.5 stage 4, see decisions-log.md 2026-09-23). `page_context` is the page text already
-    rendered + summarized **once per edit/page event** by the caller (N-52, 1.10.10) and reused
+    rendered, masked by `redactor` + summarized **once per edit/page event** by the caller (N-52, 1.10.10) and reused
     across every block, instead of re-summarizing per block."""
     target_block = next((block for block in full_page_blocks if block.id == block_id), None)
     if target_block is None:
@@ -245,13 +278,28 @@ async def process_changed_block(
                 content_fingerprint=fingerprint,
             ),
         )
-        sync_id = created_sync["id"]  # type: ignore[index]
+        sync_id = created_sync.id
 
-    if not existing_links:
-        await _handle_fresh_classification(
-            db, redis, user_id, block_id, notion_page_id, sync_id, page_context, target_block
-        )
-    else:
-        await _handle_anchored_classification(
-            db, redis, user_id, block_id, notion_page_id, sync_id, page_context, target_block, existing_links
-        )
+    # Empty lines, headings and ticked boxes are watermarked but never sent to the model.
+    if existing_sync is None and not existing_links and not _is_actionable_candidate(target_block):
+        return
+
+    try:
+        if not existing_links:
+            await _handle_fresh_classification(
+                db, redis, user_id, block_id, notion_page_id, sync_id, page_context, target_block, redactor
+            )
+        else:
+            await _handle_anchored_classification(
+                db, redis, user_id, block_id, notion_page_id, sync_id, page_context, target_block, existing_links,
+                redactor,
+            )
+    except Exception:
+        # The watermark means "processed": put it back so a later check retries this block.
+        await db.rollback()
+        if existing_sync is None:
+            await crud_notion_block_sync.db_delete(db=db, id=sync_id)
+        else:
+            previous = {key: existing_sync[key] for key in ("last_edited_time", "content_fingerprint")}
+            await crud_notion_block_sync.update(db=db, object=previous, id=sync_id)
+        raise

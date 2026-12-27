@@ -17,11 +17,16 @@ Task/Goal creation.
 
 import json
 import uuid as uuid_pkg
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
 
 from ...schemas.notion_classification import NotionAnchoredClassificationResult, NotionFreshClassificationResult
 from ..goals.context import format_goals_for_prompt
 from ..notion.client import NotionBlock
+from ..privacy.audit import record_pass, record_reinsertion
+from ..privacy.redact import Redactor
 from . import service
 from .provider import LlmMessage, LlmProviderResponseFormat
 from .validation_retry import run_with_validation_retry
@@ -30,7 +35,7 @@ from .validation_retry import run_with_validation_retry
 # anchored prompts (and the new-page path, which reuses the fresh classifier) — bump when either
 # prompt changes meaningfully. Stored on each ai_decision_log row (§5), not on a Notion table.
 # Same single-constant shape as EXTRACTION_PROMPT_VERSION.
-NOTION_CLASSIFICATION_PROMPT_VERSION = "notion-classification@1"
+NOTION_CLASSIFICATION_PROMPT_VERSION = "notion-classification@2"
 
 # Shared linking rule everywhere the AI creates a Notion task
 # (core/goals/context.py::resolve_goal_link decides what's kept).
@@ -39,6 +44,8 @@ GOAL_LINK_INSTRUCTIONS = (
     "to that goal's number and goal_link_confidence honestly; otherwise leave both empty, and never "
     "refer to a goal that isn't listed. For a goal, due_date means its target date."
 )
+
+ResultT = TypeVar("ResultT", bound=BaseModel)
 
 FRESH_SYSTEM_PROMPT = (
     "You classify a single block of user-written Notion content for a personal assistant app. "
@@ -73,10 +80,12 @@ ANCHORED_RESPONSE_FORMAT = LlmProviderResponseFormat(
 )
 
 
-def _block_prompt(full_page_text: str, target_block: NotionBlock) -> str:
+def _block_prompt(full_page_text: str, target_block: NotionBlock, redactor: Redactor) -> str:
+    """`full_page_text` arrives already masked. Ids stay as they are: a masked UUID fails validation."""
     return (
         f"Full page text (context only):\n{full_page_text}\n\n"
-        f"Target block (id={target_block.id}, type={target_block.type}):\n{target_block.plain_text}"
+        f"Target block (id={target_block.id}, type={target_block.type}):\n"
+        f"{redactor.redact(target_block.plain_text)}"
     )
 
 
@@ -85,23 +94,49 @@ def open_goals_prompt(open_goals: list[dict[str, Any]]) -> str:
     return f"\n\nThe user's open goals:\n{format_goals_for_prompt(open_goals)}" if open_goals else ""
 
 
-async def classify_fresh_block(
-    user_id: uuid_pkg.UUID, full_page_text: str, target_block: NotionBlock, open_goals: list[dict[str, Any]]
-) -> NotionFreshClassificationResult:
+async def _classify(
+    user_id: uuid_pkg.UUID,
+    redactor: Redactor,
+    system: str,
+    content: str,
+    response_format: LlmProviderResponseFormat,
+    validate: Callable[[str], ResultT],
+) -> ResultT:
+    """One de-identified call: real values are back in every string of the result."""
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
-    return await run_with_validation_retry(
+    await record_pass(redactor, content, user_id=user_id, call_type="notion_classification", source_type="notion")
+    system += " Text like <<PERSON_1>> stands for a hidden value: copy it exactly."
+    if redactor.own_tokens:
+        system += f" The user themselves is {', '.join(redactor.own_tokens)}."
+    result = await run_with_validation_retry(
         llm_service=service.llm_service,
         tier="high",
-        messages=[
-            LlmMessage(role="system", content=FRESH_SYSTEM_PROMPT),
-            LlmMessage(
-                role="user", content=_block_prompt(full_page_text, target_block) + open_goals_prompt(open_goals)
-            ),
-        ],
-        response_format=FRESH_RESPONSE_FORMAT,
-        validate=NotionFreshClassificationResult.model_validate_json,
+        messages=[LlmMessage(role="system", content=system), LlmMessage(role="user", content=content)],
+        response_format=response_format,
+        validate=validate,
         user_id=user_id,
         call_type="notion_classification",
+    )
+    restored = type(result).model_validate(redactor.restore_deep(result.model_dump(mode="json")))
+    await record_reinsertion(redactor, user_id=user_id, call_type="notion_classification", source_type="notion")
+    return restored
+
+
+async def classify_fresh_block(
+    user_id: uuid_pkg.UUID,
+    full_page_text: str,
+    target_block: NotionBlock,
+    open_goals: list[dict[str, Any]],
+    redactor: Redactor,
+) -> NotionFreshClassificationResult:
+    content = _block_prompt(full_page_text, target_block, redactor) + redactor.redact(open_goals_prompt(open_goals))
+    return await _classify(
+        user_id,
+        redactor,
+        FRESH_SYSTEM_PROMPT,
+        content,
+        FRESH_RESPONSE_FORMAT,
+        NotionFreshClassificationResult.model_validate_json,
     )
 
 
@@ -111,23 +146,26 @@ async def reclassify_anchored_block(
     target_block: NotionBlock,
     existing_items: list[dict[str, Any]],
     open_goals: list[dict[str, Any]],
+    redactor: Redactor,
 ) -> NotionAnchoredClassificationResult:
-    assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
-    existing_items_text = json.dumps(existing_items, default=str)
+    masked_items = [
+        {
+            **item,
+            "title": redactor.redact(item["title"]),
+            "description": redactor.redact(item["description"]) if item.get("description") else None,
+        }
+        for item in existing_items
+    ]
     content = (
-        f"{_block_prompt(full_page_text, target_block)}\n\n"
-        f"Currently-linked items for this block:\n{existing_items_text}"
-        f"{open_goals_prompt(open_goals)}"
+        f"{_block_prompt(full_page_text, target_block, redactor)}\n\n"
+        f"Currently-linked items for this block:\n{json.dumps(masked_items, default=str, ensure_ascii=False)}"
+        f"{redactor.redact(open_goals_prompt(open_goals))}"
     )
-    return await run_with_validation_retry(
-        llm_service=service.llm_service,
-        tier="high",
-        messages=[
-            LlmMessage(role="system", content=ANCHORED_SYSTEM_PROMPT),
-            LlmMessage(role="user", content=content),
-        ],
-        response_format=ANCHORED_RESPONSE_FORMAT,
-        validate=NotionAnchoredClassificationResult.model_validate_json,
-        user_id=user_id,
-        call_type="notion_classification",
+    return await _classify(
+        user_id,
+        redactor,
+        ANCHORED_SYSTEM_PROMPT,
+        content,
+        ANCHORED_RESPONSE_FORMAT,
+        NotionAnchoredClassificationResult.model_validate_json,
     )

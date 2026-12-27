@@ -162,7 +162,7 @@ async def _create_item(
     await crud_notion_block_link.create(
         db=db,
         object=NotionBlockLinkCreate(
-            user_id=user_id, notion_block_id=notion_block_id, item_type=action.item_type, item_id=created["id"]
+            user_id=user_id, notion_block_id=notion_block_id, item_type=action.item_type, item_id=created.id
         ),
         commit=False,
     )

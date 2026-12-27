@@ -2,6 +2,7 @@
 short quote where allowed — never for Notion — and the first source wins on a near-duplicate."""
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -113,7 +114,9 @@ class TestExtractionPipelineOrigin:
 async def test_notion_create_stamps_block_and_never_an_excerpt(mock_db):
     action = NotionPersistenceAction(kind="create", item_type="task", title="Ship it", confidence=0.9)
     with (
-        patch("src.app.core.notion.persistence.crud_tasks.create", new=AsyncMock(return_value={"id": uuid4()})) as c,
+        patch(
+            "src.app.core.notion.persistence.crud_tasks.create", new=AsyncMock(return_value=SimpleNamespace(id=uuid4()))
+        ) as c,
         patch("src.app.core.notion.persistence.crud_notion_block_link.create", new=AsyncMock()),
     ):
         await _create_item(mock_db, uuid4(), "blk-1", "page-1", uuid4(), action)

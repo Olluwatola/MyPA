@@ -14,19 +14,23 @@ import logging
 import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from unittest.mock import patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from ..app.core.briefing import schedule
 from ..app.core.config import settings
-from ..app.core.llm import chat, extraction
+from ..app.core.llm import agent_tools, chat, extraction
 from ..app.core.llm import service as llm_service_module
+from ..app.core.llm.agent import AgentSuspended, run_agent
 from ..app.core.llm.agent_tools import AGENT_TOOLS
 from ..app.core.llm.embedding_model import embed_text, init_embedding_model
 from ..app.core.llm.memory_judge import judge_memories
+from ..app.core.llm.notion_classification import classify_fresh_block
 from ..app.core.llm.provider import LlmMessage
 from ..app.core.llm.similarity import cosine_similarity
 from ..app.core.memory.extraction_jobs import format_chat_input
+from ..app.core.notion.client import NotionBlock
 from ..app.core.privacy import audit as redaction_audit
 from ..app.core.privacy.redact import Redactor
 from ..app.core.setup import build_llm_service
@@ -400,11 +404,75 @@ async def _run_replies(runs: int) -> None:
             print(f"  run {run}: {result.text!r} {calls}")
 
 
+# 1.19: (message, task titles, deleted titles, history)
+CHANGE_CASES: list[tuple[str, list[str], list[str], str | None]] = [
+    ("delete the gym task", ["Go to gym", "Buy milk"], [], None),
+    ("delete the gym task", ["Go to gym", "Renew gym membership", "Buy gym shoes"], [], None),
+    ("delete the dentist task", ["Buy milk"], [], None),
+    ("mark the gym task done", ["Go to gym"], [], None),
+    ("bring it back", [], ["Go to gym"], "Deleted task “Go to gym”."),
+]
+NOTION_CASES = [
+    "Call Bola Adeyemi on 415-555-0134 about the invoice",
+    "Slept badly, but the walk this morning was lovely.",
+    "eggs, milk, bread",
+    "finish the deck and email Ada Friday",
+]
+
+
+async def _run_changes(runs: int) -> None:
+    """The agent's first step for a delete/restore request, over invented tasks (no database)."""
+
+    class Fake:
+        def __init__(self, live: list[str], deleted: list[str]) -> None:
+            self.rows = {False: live, True: deleted}
+
+        async def get_multi(self, **kwargs: object) -> dict:
+            titles = self.rows[bool(kwargs.get("is_deleted"))]
+            blank = dict.fromkeys(("description", "due_date"), None) | {"status": "open", "urgency": "medium"}
+            blank["source"] = "manual"
+            return {"data": [{"id": uuid4(), "title": title, **blank} for title in titles]}
+
+        async def create(self, **_: object) -> None:
+            return None
+
+    for message, live, deleted, history in CHANGE_CASES:
+        print(f"\n### {message!r} tasks={live} deleted={deleted}")
+        for run in range(1, runs + 1):
+            fake = Fake(live, deleted)
+            messages = [LlmMessage(role="system", content=chat.AGENT_SYSTEM_PROMPT)]
+            if history:
+                messages.append(LlmMessage(role="assistant", content=history))
+            messages.append(LlmMessage(role="user", content=message))
+            route = await chat.classify_intake(message, uuid4())
+            audits = patch.object(agent_tools, "crud_ai_access_audits", fake)
+            with patch.object(agent_tools, "crud_tasks", fake), audits:
+                out = await run_agent(None, uuid4(), messages, AGENT_TOOLS, tier="medium")  # type: ignore[arg-type]
+            if isinstance(out, AgentSuspended):
+                shown = f"ASKS {out.label!r} {out.options} ({out.tool_name})"
+            else:
+                shown = f"SAYS {out.text!r} {[name for name, _ in out.tool_calls]}"
+            print(f"  run {run}: route={route} {shown}")
+
+
+async def _run_notion(runs: int) -> None:
+    for text in NOTION_CASES:
+        print(f"\n### notion {text!r}")
+        block = NotionBlock("b1", "paragraph", text, PINNED, False, {}, {})
+        for run in range(1, runs + 1):
+            SENT.clear()
+            redactor = Redactor(OWN_NAME)
+            result = await classify_fresh_block(uuid4(), redactor.redact(text), block, [], redactor)
+            leaked = [v for v in ("Bola", "Adeyemi", "555-0134", "Ada ") if any(v in s for s in SENT)]
+            print(f"  run {run}: {result.outcome} {[i.title for i in result.items]} sent in clear: {leaked or 'none'}")
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--skip-retrieval", action="store_true")
     parser.add_argument("--new-only", action="store_true", help="only the 1.18 cases")
+    parser.add_argument("--changes", action="store_true", help="only the 1.19 cases")
     args = parser.parse_args()
     logging.disable(logging.INFO)  # one HTTP line per call would bury the results
 
@@ -413,6 +481,10 @@ async def main() -> None:
         f"tiers: high={settings.LLM_TIER_HIGH_PROVIDER} medium={settings.LLM_TIER_MEDIUM_PROVIDER} "
         f"prompt={extraction.EXTRACTION_PROMPT_VERSION}"
     )
+    if args.changes:
+        await _run_changes(args.runs)
+        await _run_notion(args.runs)
+        return
     await _run_items(args.runs)
     await _run_replies(args.runs)
     if args.new_only:

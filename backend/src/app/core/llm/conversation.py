@@ -83,7 +83,8 @@ async def generate_conversation_reply(
         db=db,
         conversation_id=conversation_id,
         user_id=user_id,
-        type="text",  # only conversational turns; briefings/interrupts are injected separately
+        # What was said, plus the confirmations asked; briefings/interrupts are injected separately.
+        type__in=["text", "task_confirmation"],
         sort_columns="seq",
         sort_orders="desc",
         limit=CONVERSATION_HISTORY_LIMIT,
