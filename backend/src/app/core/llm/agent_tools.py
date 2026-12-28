@@ -34,7 +34,7 @@ from ..items.deletion import delete_item, undelete_item
 from ..items.sticky import TASK_STICKY_FLAGS, manual_edit_flags
 from ..utils import queue
 from .agent import Prepared, Tool, ToolActionFailed
-from .agent_calendar_tools import CALENDAR_TOOLS, _user_zone, log_reads
+from .agent_calendar_tools import CALENDAR_TOOLS, EVENT_LIMIT, _user_zone, log_reads
 from .agent_mail_tools import MAIL_TOOLS
 from .provider import ToolDefinition
 from .retrieval import search_similar_memories
@@ -167,7 +167,9 @@ async def _read_calendar(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -
     if not events:
         return "No events in that window."
     await log_reads(db, user_id, "calendar", [e["id"] for e in events if e.get("id")], "agent read calendar")
-    return "\n".join(f"- {parse_calendar_event(e)}" for e in events)
+    lines = "\n".join(f"- {parse_calendar_event(e)}" for e in events[:EVENT_LIMIT])
+    extra = len(events) - EVENT_LIMIT
+    return f"{lines}\n+{extra} more events" if extra > 0 else lines
 
 
 SIMULATE_DEFAULT_HOURS = 1

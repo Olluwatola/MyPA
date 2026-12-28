@@ -3,6 +3,7 @@
 instead of a one-shot question with goal quick-pick buttons. The old one-shot resolver and the
 `notion_goal:` callback are gone."""
 
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -24,7 +25,7 @@ def _env(*, row, link=None, asked_today=0, queued=()):
             "crud_notion_block_sync": MagicMock(get=AsyncMock(return_value=row), update=AsyncMock()),
             "crud_telegram_link": MagicMock(get=AsyncMock(return_value=link)),
             "crud_conversations": MagicMock(
-                count=AsyncMock(return_value=asked_today), create=AsyncMock(return_value={"id": uuid7()})
+                count=AsyncMock(return_value=asked_today), create=AsyncMock(return_value={"id": uuid7(), "created_at": datetime.now(UTC)})
             ),
             "crud_messages": MagicMock(create=AsyncMock(return_value={"id": uuid7()})),
             "crud_users": MagicMock(get=AsyncMock(return_value={"timezone": "UTC"})),

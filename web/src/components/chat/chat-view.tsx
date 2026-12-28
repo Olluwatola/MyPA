@@ -69,6 +69,7 @@ export function ChatView() {
       selectedId={activeId}
       onSelect={select}
       onNew={newConversation}
+      onDeleted={(id) => id === urlId && navigate({ c: null }, "replace")}
       creating={createConversation.isPending}
     />
   );

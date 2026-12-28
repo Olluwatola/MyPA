@@ -5,6 +5,7 @@ construction. Structured output maps to the native `response_format: {type:
 mechanism (qwen2.5 on Ollama supports it)."""
 
 import json
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -36,6 +37,11 @@ def _strict_schema(schema: Any) -> Any:
 
 
 class OpenAiCompatibleLlmProvider:
+    def _reported_cost(self, usage: dict) -> Decimal | None:
+        """OpenRouter puts the charge in `usage.cost` (1 credit = $1). Other providers don't."""
+        cost = usage.get("cost") if self._provider_label == "openrouter" else None
+        return None if cost is None else Decimal(str(cost))
+
     def __init__(self, base_url: str, api_key: str, model: str, provider_label: str = "openai_compatible"):
         self._base_url = base_url
         self._api_key = api_key
@@ -106,6 +112,7 @@ class OpenAiCompatibleLlmProvider:
             usage=LlmUsage(
                 prompt_tokens=data["usage"]["prompt_tokens"],
                 completion_tokens=data["usage"]["completion_tokens"],
+                cost_usd=self._reported_cost(data["usage"]),
             ),
             tool_calls=self._extract_tool_calls(message),
             stop_reason="tool_use" if choices[0].get("finish_reason") == "tool_calls" else "end_turn",

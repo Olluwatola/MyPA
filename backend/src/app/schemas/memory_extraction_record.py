@@ -144,6 +144,7 @@ class MemoryItemRead(UUIDSchema):
 
 
 class MemoryDeleteAllRead(BaseModel):
-    """`deleted` is how many of the user's memory items the clear removed."""
+    """How many memory items and chats the clear removed."""
 
     deleted: int
+    conversations: int

@@ -40,7 +40,9 @@ async def answer_confirmation(
     """`option_id` answers a yes/no question, `option_ids` a pick-several one. `chat_id` is set for a
     Telegram tap, so the reply goes back there."""
     run = await crud_agent_runs.get(db=db, id=run_id, user_id=user_id, schema_to_select=AgentRunRead)
-    if not run or run["status"] != "awaiting_confirmation":
+    if not run:
+        return "expired"  # its chat was deleted
+    if run["status"] != "awaiting_confirmation":
         return "already_answered"
     found = await crud_messages.get_multi(
         db=db, user_id=user_id, agent_run_id=run_id, type="task_confirmation", limit=1,

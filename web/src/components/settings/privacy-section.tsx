@@ -99,7 +99,7 @@ function ClearAllButton() {
         open={open}
         onOpenChange={setOpen}
         title="Clear all memory?"
-        description="This erases everything MyPA has stored — conversation history, extracted entities and embeddings. Your account stays. It can't be undone."
+        description="This erases your conversations and everything MyPA has learned about you. Tasks, goals, briefing rules and your account stay. It can't be undone."
         confirmLabel="Clear all memory"
         onConfirm={() => clear.mutate()}
       />
@@ -126,10 +126,14 @@ export function PrivacySection() {
   } else {
     const items = list.data.pages.flatMap((page) => page.data);
     if (items.length === 0) {
+      // "Clear all" stays: there can be conversations to erase with nothing learned from them.
       body = (
-        <EmptyState icon={BrainIcon} title="Nothing stored yet.">
-          As you use MyPA, what it learns about you shows up here.
-        </EmptyState>
+        <div className="flex flex-col gap-4">
+          <ClearAllButton />
+          <EmptyState icon={BrainIcon} title="Nothing stored yet.">
+            As you use MyPA, what it learns about you shows up here.
+          </EmptyState>
+        </div>
       );
     } else {
       body = (

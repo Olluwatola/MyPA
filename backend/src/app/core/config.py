@@ -162,6 +162,10 @@ class GoogleIntegrationSettings(BaseSettings):
 
     # Public HTTPS URL Calendar's events.watch() pushes change notifications to.
     GOOGLE_CALENDAR_WEBHOOK_URL: str = "http://localhost:8000/api/v1/webhooks/google/calendar"
+    # How much of one event is read (title and location share the field limit).
+    CALENDAR_DESCRIPTION_MAX_CHARS: int = 2000
+    CALENDAR_MAX_ATTENDEES: int = 20
+    CALENDAR_FIELD_MAX_CHARS: int = 300
 
 
 class GooglePubSubSettings(BaseSettings):

@@ -18,7 +18,13 @@ from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
 from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
 from ..briefing.schedule import user_zone
 from ..integrations.dedup import is_item_unchanged, mark_item_synced
-from ..integrations.google_calendar import calendar_list_events, calendar_write_event, parse_calendar_event
+from ..integrations.google_calendar import (
+    calendar_list_events,
+    calendar_write_event,
+    capped_guests,
+    capped_title,
+    parse_calendar_event,
+)
 from ..integrations.google_scopes import RECONNECT, has_scope
 from ..integrations.token_refresh import get_valid_access_token
 from .agent import Prepared, Tool, ToolActionFailed
@@ -137,8 +143,8 @@ async def _find_events(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> 
     await log_reads(db, user_id, "calendar", [e["id"] for e in events], "agent listed events")
     lines = []
     for event in events:
-        guests = f" — guests: {', '.join(_guests(event))}" if _guests(event) else ""
-        lines.append(f"- [{event_ref(event['id'])}] {event.get('summary', '(no title)')}, {_when(event, zone)}{guests}")
+        guests = f" — guests: {capped_guests(_guests(event))}" if _guests(event) else ""
+        lines.append(f"- [{event_ref(event['id'])}] {capped_title(event)}, {_when(event, zone)}{guests}")
     return "\n".join(lines)
 
 

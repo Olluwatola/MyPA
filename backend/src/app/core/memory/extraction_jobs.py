@@ -46,6 +46,7 @@ from ...schemas.conversation import ConversationRead
 from ...schemas.item_origin import ItemOrigin
 from ...schemas.message import MessageExtractionRead
 from ..briefing.schedule import format_moment, user_zone
+from ..chat.deletion import conversation_exists, scrub_conversation_origins
 from ..config import settings
 from ..db.database import local_session
 from ..llm.extraction import EXTRACTION_PROMPT_VERSION, ExtractionOutcome, run_memory_extraction_pipeline
@@ -201,6 +202,12 @@ async def _extract_and_advance(db: AsyncSession, conversation: dict[str, Any], t
     # Advance the watermark only after the pipeline committed its writes — an at-least-once contract:
     # a crash before this re-extracts the same turns next run, and the judging call plus the
     # task/goal near-duplicate dedup keep that from creating dupes.
+    if not await conversation_exists(db, conversation["id"]):
+        # Deleted while the model was reading it: what was just made keeps no quote of it.
+        await scrub_conversation_origins(db, conversation["user_id"], conversation["id"])
+        await db.commit()
+        await _write_audit_trail(db, conversation, batch, outcome, deleted=True)
+        return
     await _advance(db, conversation, batch[-1]["seq"])
     await _write_audit_trail(db, conversation, batch, outcome)
     logger.info(
@@ -209,7 +216,12 @@ async def _extract_and_advance(db: AsyncSession, conversation: dict[str, Any], t
 
 
 async def _write_audit_trail(
-    db: AsyncSession, conversation: dict[str, Any], turns: list[dict[str, Any]], outcome: ExtractionOutcome
+    db: AsyncSession,
+    conversation: dict[str, Any],
+    turns: list[dict[str, Any]],
+    outcome: ExtractionOutcome,
+    *,
+    deleted: bool = False,
 ) -> None:
     """The two logging services this engine owns (CLAUDE.md four-services mandate), both metadata-only:
     an `ai_decision_log` row (what the engine did — prompt version, turns, counts, superseded ids) and
@@ -218,7 +230,7 @@ async def _write_audit_trail(
         db=db,
         object=AiDecisionLogCreateInternal(
             user_id=conversation["user_id"],
-            conversation_id=conversation["id"],
+            conversation_id=None if deleted else conversation["id"],
             prompt_version=EXTRACTION_PROMPT_VERSION,
             steps=2 if outcome.judged else 1,  # extraction call, plus the judging call when it ran
             verified=False,  # extraction has no verify pass

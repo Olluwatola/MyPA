@@ -23,7 +23,7 @@ from ...models.task import Task
 from ...schemas.message import CalendarEventSnapshot
 from ..config import settings
 from ..goals.context import load_open_goals
-from ..integrations.google_calendar import calendar_list_events
+from ..integrations.google_calendar import calendar_list_events, capped_title
 from ..integrations.token_refresh import get_valid_access_token
 from ..logger import logging
 from .schedule import local_day_start_utc, local_now_for
@@ -128,7 +128,7 @@ async def _load_changed_items(
 def _event_snapshot(event: dict[str, Any], local_now: datetime) -> CalendarEventSnapshot:
     start = event.get("start", {})
     end = event.get("end", {})
-    title = event.get("summary") or "(no title)"
+    title = capped_title(event) or "(no title)"
     event_id = event.get("id")
     if not start.get("dateTime"):
         return CalendarEventSnapshot(title=title, all_day=True, id=event_id)

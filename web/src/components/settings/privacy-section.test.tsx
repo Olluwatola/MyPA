@@ -48,6 +48,7 @@ describe("PrivacySection", () => {
     renderWithProviders(<PrivacySection />);
 
     expect(await screen.findByText("Nothing stored yet.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Clear all" })).toBeInTheDocument();
   });
 
   it("deletes one item optimistically", async () => {

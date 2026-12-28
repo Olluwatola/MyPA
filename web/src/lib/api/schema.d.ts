@@ -218,8 +218,8 @@ export interface paths {
         post?: never;
         /**
          * Erase All Memory
-         * @description Clear my memory — hard-deletes every memory item the user owns (embeddings cascade at
-         *     the DB). Does not touch the account.
+         * @description Clear my memory — hard-deletes every memory item and chat the user owns (embeddings and messages
+         *     cascade at the DB). Tasks, goals, briefing rules and the account stay.
          */
         delete: operations["erase_all_memory_api_v1_memory_delete"];
         options?: never;
@@ -746,7 +746,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Erase Conversation
+         * @description Permanently delete one chat (issue 23). Owner-checked.
+         */
+        delete: operations["erase_conversation_api_v1_conversations__conversation_id__delete"];
         options?: never;
         head?: never;
         /**
@@ -1318,11 +1322,13 @@ export interface components {
         };
         /**
          * MemoryDeleteAllRead
-         * @description `deleted` is how many of the user's memory items the clear removed.
+         * @description How many memory items and chats the clear removed.
          */
         MemoryDeleteAllRead: {
             /** Deleted */
             deleted: number;
+            /** Conversations */
+            conversations: number;
         };
         /** MemoryExtractionRecordRead */
         MemoryExtractionRecordRead: {
@@ -3367,6 +3373,35 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ConversationRead"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    erase_conversation_api_v1_conversations__conversation_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastcrud import PaginatedListResponse, compute_offset, paginated_response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...core.chat.deletion import delete_conversations
 from ...core.chat.routing import on_user_sent
 from ...core.config import settings
 from ...core.db.database import async_get_db
@@ -107,6 +108,17 @@ async def patch_conversation(
         db=db, object={"title": body.title}, id=conversation_id, schema_to_select=ConversationRead, return_as_model=True
     )
     return updated
+
+
+@router.delete("/{conversation_id}", status_code=204)
+async def erase_conversation(
+    conversation_id: uuid_pkg.UUID,
+    current_user: Annotated[dict, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(async_get_db)],
+) -> None:
+    """Permanently delete one chat (issue 23). Owner-checked."""
+    await _get_owned_conversation(db, conversation_id, current_user)
+    await delete_conversations(db, current_user["id"], conversation_id)
 
 
 @router.post("/{conversation_id}/messages", response_model=MessageRead, status_code=201)

@@ -5,6 +5,7 @@ for lightweight interfaces over inheritance; both adapters in `providers/` satis
 without subclassing anything here.
 """
 
+from decimal import Decimal
 from typing import Literal, Protocol
 
 from pydantic import BaseModel
@@ -42,6 +43,7 @@ class LlmMessage(BaseModel):
 class LlmUsage(BaseModel):
     prompt_tokens: int
     completion_tokens: int
+    cost_usd: Decimal | None = None  # what the provider says it charged, where it says
 
 
 class LlmProviderResponseFormat(BaseModel):

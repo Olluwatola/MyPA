@@ -32,3 +32,23 @@ class TestCostFor:
         # Tokens still recorded elsewhere; the cost itself is 0 and emits no unknown-model warning.
         assert "llama3.1:8b" in MODEL_PRICES
         assert cost_for("llama3.1:8b", prompt_tokens=5000, completion_tokens=5000) == Decimal(0)
+
+    def test_every_row_checked_on_2026_12_28(self):
+        expected = {
+            "anthropic/claude-haiku-5.5": ("0.10", "0.50"), "claude-haiku-5-5": ("0.10", "0.50"),
+            "google/gemma-4-26b-a4b-it:free": ("0", "0"), "anthropic/claude-opus-5": ("5", "25"),
+            "claude-opus-5": ("5", "25"), "claude-sonnet-5": ("2", "10"), "claude-haiku-4-5": ("1", "5"),
+            "gpt-5": ("1.25", "10"), "gpt-5-mini": ("0.25", "2"), "openai/gpt-5-mini": ("0.25", "2"),
+            "gpt-5-nano": ("0.05", "0.40"), "openai/gpt-5-nano": ("0.05", "0.40"),
+            "gemini-3.5-flash-lite": ("0.30", "2.50"), "gemini-3.1-pro-preview": ("2", "12"),
+            "gemini-3.5-flash": ("0.30", "2.50"),
+        }
+        for model, (prompt, completion) in expected.items():
+            assert MODEL_PRICES[model] == (Decimal(prompt), Decimal(completion)), model
+
+    def test_every_configured_default_model_is_priced(self):
+        from src.app.core.config import LlmTierSettings
+
+        defaults = [f.default for name, f in LlmTierSettings.model_fields.items()
+                    if name.startswith("LLM_TIER_") and name.endswith("_MODEL")]
+        assert defaults and not [model for model in defaults if model not in MODEL_PRICES]

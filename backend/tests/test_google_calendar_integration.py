@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
+from src.app.core.config import settings
 from src.app.core.integrations.google_calendar import (
     calendar_create_event,
     calendar_list_events,
@@ -110,3 +111,29 @@ class TestParseCalendarEvent:
 
         assert "(no title)" in content
         assert "2026-09-10" in content
+
+
+class TestCalendarEventLimits:
+    def test_short_event_text_is_unchanged(self):
+        event = {
+            "summary": "Sync", "location": "Room 4", "description": "Bring the deck.",
+            "start": {"dateTime": "2026-02-03T10:00:00+01:00"}, "end": {"dateTime": "2026-02-03T11:00:00+01:00"},
+            "attendees": [{"email": "a@x.test"}],
+        }
+        assert parse_calendar_event(event) == (
+            "Event: Sync\nWhen: 2026-02-03T10:00:00+01:00 - 2026-02-03T11:00:00+01:00\n"
+            "Location: Room 4\nAttendees: a@x.test\nDescription: Bring the deck."
+        )
+
+    def test_long_event_is_cut_and_keeps_title_and_date_for_extraction(self):
+        event = {
+            "summary": "T" * 1000, "location": "L" * 1000, "description": "word " * 3000,
+            "start": {"date": "2026-02-03"}, "end": {"date": "2026-02-04"},
+            "attendees": [{"email": f"g{i}@x.test"} for i in range(300)],
+        }
+        text = parse_calendar_event(event)
+        assert len(text) <= settings.EXTRACTION_MAX_INPUT_CHARS
+        assert text.startswith("Event: " + "T" * 300 + "…\nWhen: 2026-02-03")
+        assert "g19@x.test +280 more" in text and "g20@x.test" not in text
+        description = text.split("Description: ")[1]
+        assert description.endswith("word…") and len(description) <= 2001

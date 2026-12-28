@@ -19,6 +19,7 @@ from ...schemas.message import MessageChannel, MessageCreateInternal, MessageRea
 from ...schemas.tool_grant import ToolGrantCreateInternal
 from ..briefing.context import option_label
 from ..briefing.picks import CALLBACK_PREFIX, apply_typed_pick, parse_briefing_callback, record_briefing_pick
+from ..chat.deletion import conversation_exists
 from ..chat.routing import on_user_sent, resolve_target_conversation
 from ..config import settings
 from ..db.database import local_session
@@ -159,6 +160,13 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                 # same fixed-reply-fallback shape as the briefing-pick catch below.
                 logger.info(f"User {user_id} hit the daily token cap; sending the fixed limit reply.")
                 reply = ConversationReply(text=DAILY_LIMIT_REPLY)
+            except Exception:
+                await db.rollback()
+                if await conversation_exists(db, conversation_id):
+                    raise
+                return  # the chat was deleted while the reply was being written
+            if not await conversation_exists(db, conversation_id):
+                return
             reply_text = reply.text
             if reply.briefing_pick is not None and reply.briefing is not None:
                 # A typed answer to today's briefing (decided 2026-10-07). The reply itself is
@@ -377,6 +385,10 @@ async def _handle_agent_ask(
     if rest.startswith("tog:") or rest == "done":
         await _handle_agent_ask_multi(ctx, user_id, chat_id, callback_query_id, run_id, rest)
         return
+    async with local_session() as db:
+        if await _newest_question(db, run_id) is None:  # the chat was deleted
+            await telegram_answer_callback_query(callback_query_id, CONFIRM_OUTCOME_TOASTS["expired"])
+            return
     await telegram_answer_callback_query(callback_query_id, "Got it…")
     await ctx["redis"].enqueue_job("resume_agent_ask", user_id, chat_id, str(run_id), [rest], None)
 
@@ -523,6 +535,8 @@ async def _persist_and_send_outcome(
     re-suspension re-persists and re-prompts (a confirm keyboard, or a fresh interrupt message + ask
     keyboard — for an ask, the typed message IS the record, so no plain-text copy); a completed run is
     logged and its text stored + sent."""
+    if not await conversation_exists(db, conversation_id):
+        return  # deleted while the run was resuming
     deliver_channel: MessageChannel = "telegram" if chat_id is not None else "in_app"
     published: dict[str, Any] | None = None
     if isinstance(outcome, AgentSuspended):

@@ -236,6 +236,9 @@ export function useClearMemory() {
     mutationFn: async () => unwrap(await api.DELETE("/api/v1/memory")),
     onSuccess: ({ deleted }) => {
       queryClient.invalidateQueries({ queryKey: memoryListKey });
+      // The chats went too.
+      queryClient.removeQueries({ queryKey: queryKeys.conversations.list });
+      queryClient.removeQueries({ queryKey: queryKeys.feed.all });
       toast.success(`Cleared ${deleted} ${deleted === 1 ? "item" : "items"} from memory`);
     },
   });

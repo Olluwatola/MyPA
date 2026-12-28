@@ -41,6 +41,9 @@ async def record_usage(
     try:
         prompt_tokens = result.usage.prompt_tokens
         completion_tokens = result.usage.completion_tokens
+        cost, price_version = result.usage.cost_usd, "openrouter"
+        if cost is None:
+            cost, price_version = cost_for(result.model, prompt_tokens, completion_tokens), PRICE_VERSION
         async with local_session() as db:
             await crud_llm_usage.create(
                 db=db,
@@ -53,8 +56,8 @@ async def record_usage(
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
                     total_tokens=prompt_tokens + completion_tokens,
-                    cost_usd=cost_for(result.model, prompt_tokens, completion_tokens),
-                    price_version=PRICE_VERSION,
+                    cost_usd=cost,
+                    price_version=price_version,
                 ),
             )
     except Exception:

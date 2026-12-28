@@ -481,7 +481,7 @@
           "memory"
         ],
         "summary": "Erase All Memory",
-        "description": "Clear my memory — hard-deletes every memory item the user owns (embeddings cascade at\nthe DB). Does not touch the account.",
+        "description": "Clear my memory — hard-deletes every memory item and chat the user owns (embeddings and messages\ncascade at the DB). Tasks, goals, briefing rules and the account stay.",
         "operationId": "erase_all_memory_api_v1_memory_delete",
         "security": [
           {
@@ -2456,6 +2456,46 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Erase Conversation",
+        "description": "Permanently delete one chat (issue 23). Owner-checked.",
+        "operationId": "erase_conversation_api_v1_conversations__conversation_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/conversations/{conversation_id}/messages": {
@@ -3957,14 +3997,19 @@
           "deleted": {
             "type": "integer",
             "title": "Deleted"
+          },
+          "conversations": {
+            "type": "integer",
+            "title": "Conversations"
           }
         },
         "type": "object",
         "required": [
-          "deleted"
+          "deleted",
+          "conversations"
         ],
         "title": "MemoryDeleteAllRead",
-        "description": "`deleted` is how many of the user's memory items the clear removed."
+        "description": "How many memory items and chats the clear removed."
       },
       "MemoryExtractionRecordRead": {
         "properties": {

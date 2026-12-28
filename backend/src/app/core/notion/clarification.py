@@ -139,7 +139,9 @@ async def _post_question(
         schema_to_select=MessageRead,
     )
     await crud_notion_block_sync.update(
-        db=db, object={"clarification_requested_at": datetime.now(UTC), "clarification_summary": None}, id=sync_id
+        db=db,
+        object={"clarification_requested_at": conversation["created_at"], "clarification_summary": None},
+        id=sync_id,
     )
     if link:
         # Make the clarification chat the active head so the reply routes there (not today's chat).

@@ -22,6 +22,7 @@ from ..llm.service import BudgetExceededError
 from ..logger import logging
 from ..realtime.stream import publish_agent_step, publish_message
 from ..utils import cache
+from .deletion import conversation_exists
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,8 @@ async def run_chat_reply(ctx: dict[str, Any], user_id: str, conversation_id: str
         if not user:
             logger.warning(f"Chat reply for unknown user {user_id}; dropping.")
             return
+        if not await conversation_exists(db, conversation_uuid):
+            return  # deleted while the job waited
 
         # Live action-trace: publish one ephemeral "thinking" step per tool the agent runs. Best-effort
         # (never persisted, never replayed), so it never affects the reply the user actually gets.
@@ -94,6 +97,9 @@ async def run_chat_reply(ctx: dict[str, Any], user_id: str, conversation_id: str
             logger.exception(f"Chat reply failed for user {user_id}; sending the fixed failure reply.")
             await db.rollback()
             reply = ConversationReply(text=FAILED_REPLY)
+
+        if not await conversation_exists(db, conversation_uuid):
+            return  # deleted while the reply was being written
 
         if reply.interrupt:
             # The question (ask or confirmation) is already stored by generate_chat_reply; publish that row.

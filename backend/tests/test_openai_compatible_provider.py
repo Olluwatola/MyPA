@@ -1,6 +1,7 @@
 """Same shape as test_anthropic_provider.py, asserting response_format maps to the
 native `json_schema` response-format mechanism instead of a forced tool call."""
 
+from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -351,3 +352,24 @@ class TestOpenAiCompatibleLlmProviderRequestShape:
 
         assert mock_post.call_count == 2
         assert fake_client_class.instances_created == 1
+
+
+class TestReportedCost:
+    @pytest.mark.parametrize(
+        ("label", "usage", "expected"),
+        [
+            ("openrouter", {"cost": 0.0000123}, Decimal("0.0000123")),
+            ("openrouter", {"cost": 0}, Decimal(0)),
+            ("openrouter", {}, None),
+            ("openai", {"cost": 5}, None),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_cost_is_taken_from_openrouter_only(self, label, usage, expected):
+        body = {**SUCCESS_BODY, "usage": {**SUCCESS_BODY["usage"], **usage}}
+        post = AsyncMock(return_value=make_response(200, body))
+        provider = OpenAiCompatibleLlmProvider(base_url="https://x.test/v1", api_key="k", model="m", provider_label=label)
+        with patch.object(httpx, "AsyncClient", make_fake_async_client_class(post)):
+            result = await provider.complete(LlmProviderCompletionRequest(messages=[LlmMessage(role="user", content="Hi")]))
+        assert result.usage.cost_usd == expected
+        assert (result.usage.prompt_tokens, result.usage.completion_tokens) == (10, 5)

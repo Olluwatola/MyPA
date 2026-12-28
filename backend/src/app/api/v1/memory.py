@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...api.dependencies import get_current_user
+from ...core.chat.deletion import delete_conversations
 from ...core.db.database import async_get_db
 from ...core.exceptions.http_exceptions import NotFoundException
 from ...core.llm.extraction import run_memory_extraction_pipeline
@@ -76,12 +77,15 @@ async def erase_all_memory(
     current_user: Annotated[dict, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(async_get_db)],
 ) -> dict[str, int]:
-    """Clear my memory — hard-deletes every memory item the user owns (embeddings cascade at
-    the DB). Does not touch the account."""
+    """Clear my memory — hard-deletes every memory item and chat the user owns (embeddings and messages
+    cascade at the DB). Tasks, goals, briefing rules and the account stay."""
     count = await crud_memory_extraction_records.count(db=db, user_id=current_user["id"])
     if count:
-        await crud_memory_extraction_records.db_delete(db=db, allow_multiple=True, user_id=current_user["id"])
-    return {"deleted": count}
+        await crud_memory_extraction_records.db_delete(
+            db=db, allow_multiple=True, commit=False, user_id=current_user["id"]
+        )
+    conversations = await delete_conversations(db, current_user["id"])  # commits both
+    return {"deleted": count, "conversations": conversations}
 
 
 @router.delete("/{memory_id}", status_code=204)
