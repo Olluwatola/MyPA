@@ -116,7 +116,8 @@ class EnvironmentSettings(BaseSettings):
 
 
 class CORSSettings(BaseSettings):
-    CORS_ORIGINS: list[str] = ["*"]
+    # The browser only talks to the web server, which forwards /api/*, so nothing needs an origin here.
+    CORS_ORIGINS: list[str] = []
     CORS_METHODS: list[str] = ["*"]
     CORS_HEADERS: list[str] = ["*"]
 
@@ -125,6 +126,15 @@ class FrontendSettings(BaseSettings):
     # Base URL of the web app. The integration callbacks (Google email/calendar, Notion)
     # redirect to fixed paths under it, chosen by the `return_to` cookie set on /connect.
     FRONTEND_URL: str = "http://localhost:3000"
+
+
+class SmtpSettings(BaseSettings):
+    # Outgoing mail for password reset. Required in production; locally, with no host, the link is logged.
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587  # STARTTLS; 465 for TLS from the start
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: SecretStr = SecretStr("")
+    SMTP_FROM: str = ""
 
 
 class GoogleOAuthSettings(BaseSettings):
@@ -249,6 +259,10 @@ class LlmTierSettings(BaseSettings):
     # still counts Ollama tokens though cost is $0. Set a real value in production. UTC-day grain
     # (reuses usage_today's coarse SUM); a per-zone reset can follow if wanted.
     LLM_DAILY_TOKEN_CAP: int = 0
+    # One attempt at a model call, in seconds: while the user waits for a reply, and otherwise.
+    LLM_CHAT_TIMEOUT_SECONDS: float = 60
+    LLM_TIMEOUT_SECONDS: float = 240
+    CHAT_REPLY_DEADLINE_SECONDS: float = 570  # just under the reply jobs' 600s limit (core/worker.py)
 
 
 class MemorySettings(BaseSettings):
@@ -441,6 +455,7 @@ class Settings(
     EnvironmentSettings,
     CORSSettings,
     FrontendSettings,
+    SmtpSettings,
     FileLoggerSettings,
     ConsoleLoggerSettings,
     GoogleOAuthSettings,
@@ -467,6 +482,19 @@ class Settings(
         extra="ignore",
         hide_input_in_errors=True,
     )
+
+    @model_validator(mode="after")
+    def _smtp_is_set_in_production(self) -> "Settings":
+        required = (self.SMTP_HOST, self.SMTP_USER, self.SMTP_PASSWORD.get_secret_value(), self.SMTP_FROM)
+        if self.ENVIRONMENT == EnvironmentOption.PRODUCTION and not all(required):
+            raise ValueError("SMTP_HOST, SMTP_USER, SMTP_PASSWORD and SMTP_FROM are required in production.")
+        return self
+
+    @model_validator(mode="after")
+    def _no_wildcard_cors_when_deployed(self) -> "Settings":
+        if self.ENVIRONMENT != EnvironmentOption.LOCAL and "*" in self.CORS_ORIGINS:
+            raise ValueError("CORS_ORIGINS must not contain '*' outside local.")
+        return self
 
 
 settings = Settings()

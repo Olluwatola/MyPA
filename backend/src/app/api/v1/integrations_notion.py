@@ -38,7 +38,7 @@ from ...core.notion.jobs import sync_shared_pages
 from ...core.notion.oauth import build_notion_authorize_url, exchange_code_for_tokens
 from ...core.security import TokenType, verify_token
 from ...crud.crud_notion_connection import crud_notion_connection
-from ...schemas.integration_connection import AuthorizeUrlRead
+from ...schemas.integration_connection import AuthorizeUrlRead, DisconnectRead
 from ...schemas.notion_connection import NotionConnectionCreateInternal, NotionConnectionRead
 from ..dependencies import get_current_user
 
@@ -149,7 +149,7 @@ async def _sync_shared_pages(db: AsyncSession, user_id: uuid_pkg.UUID, access_to
     await sync_shared_pages(db, user_id, {page["id"] for page in pages})
 
 
-@router.delete("")
+@router.delete("", response_model=DisconnectRead, status_code=200)
 async def disconnect_notion_integration(
     current_user: Annotated[dict, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(async_get_db)],

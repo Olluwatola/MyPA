@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+import httpx
 import pytest
 from uuid6 import uuid7
 
@@ -102,3 +103,14 @@ class TestRunChatReply:
             await jobs.run_chat_reply({"redis": AsyncMock()}, str(uuid4()), str(uuid4()))
         ns.generate.assert_not_awaited()
         ns.publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_model_sends_the_too_long_reply_and_logs_it():
+    cm, ns = _env(None)
+    ns.generate.side_effect = httpx.ReadTimeout("slow")
+    with cm, patch(f"{MODULE}.log_timeout", AsyncMock()) as log:
+        await jobs.run_chat_reply({"redis": AsyncMock()}, str(uuid4()), str(uuid4()))
+    assert ns.crud_messages.create.call_args.kwargs["object"].content == jobs.TIMEOUT_REPLY
+    ns.publish.assert_awaited_once()
+    log.assert_awaited_once()

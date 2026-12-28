@@ -18,6 +18,7 @@ from ..db.database import local_session
 from ..llm.approvals import answer_typed
 from ..llm.chat import generate_chat_reply
 from ..llm.conversation import ConversationReply
+from ..llm.deadline import TIMEOUT_REPLY, TIMEOUTS, chat_deadline, log_timeout
 from ..llm.service import BudgetExceededError
 from ..logger import logging
 from ..realtime.stream import publish_agent_step, publish_message
@@ -87,10 +88,16 @@ async def run_chat_reply(ctx: dict[str, Any], user_id: str, conversation_id: str
             return  # the resumed run sends the reply
 
         try:
-            reply = await generate_chat_reply(db, user_uuid, conversation_uuid, on_step=on_step)
+            async with chat_deadline():
+                reply = await generate_chat_reply(db, user_uuid, conversation_uuid, on_step=on_step)
         except BudgetExceededError:
             logger.info(f"User {user_id} hit the daily token cap; sending the fixed limit reply.")
             reply = ConversationReply(text=DAILY_LIMIT_REPLY)
+        except TIMEOUTS:
+            logger.warning(f"Chat reply for user {user_id} took too long.")
+            await db.rollback()
+            await log_timeout(db, user_uuid, conversation_uuid)
+            reply = ConversationReply(text=TIMEOUT_REPLY)
         except Exception:
             # Single-attempt job: without a reply the open chat waits on the thinking dots forever.
             # shortcut: an ARQ timeout cancels the job (CancelledError, not Exception), so it still hangs.

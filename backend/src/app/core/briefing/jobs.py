@@ -37,6 +37,7 @@ from ..integrations.jobs import _retry_delay_seconds
 from ..llm.briefing import call_briefing_llm, reflect_briefing
 from ..llm.chat import generate_chat_reply
 from ..llm.context import load_preferences
+from ..llm.deadline import TIMEOUTS, chat_deadline, log_timeout
 from ..logger import logging
 from ..notifications.preferences import telegram_type_enabled
 from ..notion.jobs import reconcile_notion_for_user
@@ -269,13 +270,17 @@ async def send_briefing_follow_up(ctx: dict[str, Any], message_id: str) -> None:
         await _record_tap_as_user_turn(db, briefing)
         markup = None
         try:
-            reply = await generate_chat_reply(db, briefing["user_id"], briefing["conversation_id"])
+            async with chat_deadline():
+                reply = await generate_chat_reply(db, briefing["user_id"], briefing["conversation_id"])
             text, markup = reply.text, reply.reply_markup
         except Exception as exc:
             if job_try < BRIEFING_FOLLOW_UP_MAX_TRIES:
                 raise Retry(defer=_retry_delay_seconds(job_try)) from exc
             logger.exception(f"Briefing follow-up agent failed for {message_id}; sending the fixed reply.")
             text = fallback_follow_up(briefing)
+            if isinstance(exc, TIMEOUTS):
+                await db.rollback()
+                await log_timeout(db, briefing["user_id"], briefing["conversation_id"])
 
         await save_follow_up(db, briefing, text)
 

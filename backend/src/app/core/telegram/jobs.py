@@ -20,6 +20,7 @@ from ...schemas.tool_grant import ToolGrantCreateInternal
 from ..briefing.context import option_label
 from ..briefing.picks import CALLBACK_PREFIX, apply_typed_pick, parse_briefing_callback, record_briefing_pick
 from ..chat.deletion import conversation_exists
+from ..chat.jobs import FAILED_REPLY
 from ..chat.routing import on_user_sent, resolve_target_conversation
 from ..config import settings
 from ..db.database import local_session
@@ -41,6 +42,7 @@ from ..llm.chat import (
     today_message,
 )
 from ..llm.conversation import ConversationReply
+from ..llm.deadline import TIMEOUT_REPLY, TIMEOUTS, chat_deadline, log_timeout
 from ..llm.service import BudgetExceededError
 from ..logger import logging
 from ..memory.extraction_jobs import extraction_job_id
@@ -154,17 +156,22 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                 return  # the resumed run sends the reply
 
             try:
-                reply = await generate_chat_reply(db, user_uuid, conversation_id)
+                async with chat_deadline():
+                    reply = await generate_chat_reply(db, user_uuid, conversation_id)
             except BudgetExceededError:
                 # Daily token cap hit mid-turn (Feature 1.10.10.a). Reply with a fixed message —
                 # same fixed-reply-fallback shape as the briefing-pick catch below.
                 logger.info(f"User {user_id} hit the daily token cap; sending the fixed limit reply.")
                 reply = ConversationReply(text=DAILY_LIMIT_REPLY)
-            except Exception:
+            except TIMEOUTS:
+                logger.warning(f"Telegram reply for user {user_id} took too long.")
                 await db.rollback()
-                if await conversation_exists(db, conversation_id):
-                    raise
-                return  # the chat was deleted while the reply was being written
+                await log_timeout(db, user_uuid, conversation_id)
+                reply = ConversationReply(text=TIMEOUT_REPLY)
+            except Exception:
+                logger.exception(f"Telegram reply failed for user {user_id}; sending the fixed failure reply.")
+                await db.rollback()
+                reply = ConversationReply(text=FAILED_REPLY)
             if not await conversation_exists(db, conversation_id):
                 return
             reply_text = reply.text
@@ -172,14 +179,15 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                 # A typed answer to today's briefing (decided 2026-10-07). The reply itself is
                 # the follow-up; a failed save must never stop the reply going out.
                 try:
-                    rule = await apply_typed_pick(
-                        db,
-                        user,
-                        reply.briefing,
-                        reply.briefing_pick,
-                        user_text=text,
-                        channel="telegram",
-                    )
+                    async with chat_deadline():
+                        rule = await apply_typed_pick(
+                            db,
+                            user,
+                            reply.briefing,
+                            reply.briefing_pick,
+                            user_text=text,
+                            channel="telegram",
+                        )
                     if rule:
                         reply_text += f"\n\nSaved for future briefings: “{rule}” Say “forget that rule” to drop it."
                 except Exception:
@@ -469,15 +477,32 @@ async def resume_agent_run(
         if not run or run["status"] != "running":
             return
         try:
-            await _resume_confirmed(ctx, db, user_uuid, chat_id, run, decision, picks)
-        except Exception:
+            async with chat_deadline():
+                await _resume_confirmed(ctx, db, user_uuid, chat_id, run, decision, picks)
+        except Exception as exc:
             # The write may or may not have happened; say so instead of going quiet.
-            logger.exception(f"Resuming agent run {run_id} failed")
-            await db.rollback()
-            await _persist_and_send_outcome(
-                ctx, db, user_uuid, chat_id, run_uuid, run["conversation_id"],
-                AgentResult(text=RESUME_FAILED_REPLY, steps=0),
-            )
+            await _give_up_on_run(ctx, db, user_uuid, chat_id, run, exc, RESUME_FAILED_REPLY)
+
+
+async def _give_up_on_run(
+    ctx: dict[str, Any],
+    db: Any,
+    user_uuid: uuid_pkg.UUID,
+    chat_id: int | None,
+    run: dict[str, Any],
+    exc: Exception,
+    failed_reply: str,
+) -> None:
+    """Closes a run whose resume failed or ran out of time, and tells the user."""
+    logger.error(f"Resuming agent run {run['id']} failed", exc_info=exc)
+    await db.rollback()
+    timed_out = isinstance(exc, TIMEOUTS)
+    if timed_out:
+        await log_timeout(db, user_uuid, run["conversation_id"])
+    await _persist_and_send_outcome(
+        ctx, db, user_uuid, chat_id, run["id"], run["conversation_id"],
+        AgentResult(text=TIMEOUT_REPLY if timed_out else failed_reply, steps=0),
+    )
 
 
 async def _resume_confirmed(
@@ -675,18 +700,28 @@ async def resume_agent_ask(
         )
         await db.commit()
 
-        grants = await load_tool_grants(db, user_uuid)
-        message_id = run["state"].get("message_id")
-        await bind_turn_origin(db, user_uuid, run["conversation_id"], message_id)
-        outcome = await resume_agent(
-            db, user_uuid, run["state"], AGENT_TOOLS, grants, answer=answer, today=await today_message(db, user_uuid)
-        )
-        if isinstance(outcome, AgentSuspended):
-            if message_id:
-                outcome.state["message_id"] = message_id
-            if outcome.kind == "confirm" and chat_id is not None:
-                await mark_handled(db, outcome.tool_name, outcome.arguments)
-        await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, run["conversation_id"], outcome)
+        try:
+            async with chat_deadline():
+                grants = await load_tool_grants(db, user_uuid)
+                message_id = run["state"].get("message_id")
+                await bind_turn_origin(db, user_uuid, run["conversation_id"], message_id)
+                outcome = await resume_agent(
+                    db,
+                    user_uuid,
+                    run["state"],
+                    AGENT_TOOLS,
+                    grants,
+                    answer=answer,
+                    today=await today_message(db, user_uuid),
+                )
+                if isinstance(outcome, AgentSuspended):
+                    if message_id:
+                        outcome.state["message_id"] = message_id
+                    if outcome.kind == "confirm" and chat_id is not None:
+                        await mark_handled(db, outcome.tool_name, outcome.arguments)
+                await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, run["conversation_id"], outcome)
+        except Exception as exc:
+            await _give_up_on_run(ctx, db, user_uuid, chat_id, run, exc, FAILED_REPLY)
 
 
 async def send_telegram_message(

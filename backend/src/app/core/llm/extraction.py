@@ -268,7 +268,7 @@ async def run_memory_extraction_pipeline(
         own_emails += [recipients.account_address] if recipients.account_address else []
         header = recipients.header()
         role = recipient_role(recipients, own_emails)
-    redactor = Redactor(own_name, own_emails)
+    redactor = Redactor(own_name, own_emails, user.get("nicknames") if user else None)
     if sent_at and user:
         sent_at = sent_at.astimezone(user_zone(user["timezone"]))
     handled = handled or []

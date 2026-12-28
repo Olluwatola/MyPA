@@ -99,7 +99,7 @@ class TestEventStream:
         request.is_disconnected = AsyncMock(side_effect=[False, True])  # one live message, then disconnect
 
         with patch(f"{MODULE}.cache", new=cache):
-            events = [e async for e in stream._event_stream(request, uid, after_seq=None)]
+            events = [e async for e in stream._event_stream(request, uid, after_seq=None, token="t")]
 
         assert any(e.startswith("id: 9\n") for e in events)
         pubsub.subscribe.assert_awaited_once_with(f"mypa:stream:{uid}")
@@ -115,6 +115,19 @@ class TestEventStream:
         request = Mock()
         request.is_disconnected = AsyncMock(side_effect=[False, True])
 
-        with patch(f"{MODULE}.cache", new=cache):
-            events = [e async for e in stream._event_stream(request, uuid4(), after_seq=None)]
+        with patch(f"{MODULE}.cache", new=cache), patch(f"{MODULE}._signed_out", AsyncMock(return_value=False)):
+            events = [e async for e in stream._event_stream(request, uuid4(), after_seq=None, token="t")]
         assert events == [": keep-alive\n\n"]
+
+    @pytest.mark.asyncio
+    async def test_a_password_change_closes_an_open_stream(self):
+        pubsub = AsyncMock()
+        pubsub.get_message = AsyncMock(return_value=None)
+        cache = SimpleNamespace(client=SimpleNamespace(pubsub=Mock(return_value=pubsub)))
+        request = Mock()
+        request.is_disconnected = AsyncMock(return_value=False)
+
+        with patch(f"{MODULE}.cache", new=cache), patch(f"{MODULE}._signed_out", AsyncMock(return_value=True)):
+            events = [e async for e in stream._event_stream(request, uuid4(), after_seq=None, token="t")]
+        assert events == []
+        pubsub.aclose.assert_awaited_once()

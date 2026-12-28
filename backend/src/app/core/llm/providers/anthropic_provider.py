@@ -7,6 +7,7 @@ agent's tool-use path (free tool calls via `request.tools`) is separate from tha
 single-tool structured-output path and the two are never combined.
 """
 
+import asyncio
 import json
 from typing import Any
 
@@ -66,16 +67,21 @@ class AnthropicLlmProvider:
         async with httpx.AsyncClient() as client:
 
             async def _post() -> httpx.Response:
-                return await client.post(
-                    ANTHROPIC_API_URL,
-                    headers={
-                        "x-api-key": self._api_key,
-                        "anthropic-version": ANTHROPIC_API_VERSION,
-                        "content-type": "application/json",
-                    },
-                    json=body,
-                    timeout=60.0,
-                )
+                # httpx limits each chunk, not the whole answer, so the attempt is timed too.
+                try:
+                    async with asyncio.timeout(request.timeout_seconds):
+                        return await client.post(
+                            ANTHROPIC_API_URL,
+                            headers={
+                                "x-api-key": self._api_key,
+                                "anthropic-version": ANTHROPIC_API_VERSION,
+                                "content-type": "application/json",
+                            },
+                            json=body,
+                            timeout=httpx.Timeout(request.timeout_seconds, connect=15.0),
+                        )
+                except TimeoutError as exc:
+                    raise httpx.ReadTimeout("The model call took too long.") from exc
 
             response = await execute_with_retry(_post)
 

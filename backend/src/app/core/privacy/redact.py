@@ -66,17 +66,20 @@ _LOOSE_TOKEN = re.compile(r"<{1,2}\s*([A-Z]+_\d+)\s*>{1,2}")
 
 
 class Redactor:
-    def __init__(self, own_name: str | None = None, own_emails: list[str] | None = None) -> None:
+    def __init__(
+        self, own_name: str | None = None, own_emails: list[str] | None = None, nicknames: str | None = None
+    ) -> None:
         self.tokens: dict[str, str] = {}  # token -> real value
         self._by_value: dict[tuple[str, str], str] = {}
         self._restored: set[str] = set()
         self.own_tokens: list[str] = []
-        self._own = [part for part in (own_name or "").split() if len(part) > 1]
-        self._own_values = {v.lower() for v in [" ".join(self._own), *self._own, *(own_emails or [])] if v}
-        if self._own:
-            full = " ".join(self._own)
-            for value in dict.fromkeys([full, *self._own]):
-                self.own_tokens.append(self._token("PERSON", value))
+        parts = [part for part in (own_name or "").split() if len(part) > 1]
+        # `nicknames` is what the person typed, comma-separated: "Tola, TJ".
+        others = [name.strip() for name in (nicknames or "").split(",") if len(name.strip()) > 1]
+        self._own = list(dict.fromkeys(name for name in [" ".join(parts), *parts, *others] if name))
+        self._own_values = {v.lower() for v in [*self._own, *(own_emails or [])] if v}
+        for value in self._own:
+            self.own_tokens.append(self._token("PERSON", value))
 
     def _token(self, category: str, value: str) -> str:
         key = (category, value)
@@ -101,9 +104,8 @@ class Redactor:
     def redact(self, text: str) -> str:
         for category, pattern, accept in _PATTERNS:
             text = self._mask(text, category, pattern, accept)
-        if self._own:
-            for value in [" ".join(self._own), *self._own]:
-                text = self._replace_word(text, value)
+        for value in self._own:
+            text = self._replace_word(text, value)
         for start, end in reversed(find_names(text)):
             value = text[start:end]
             if not _TOKEN.search(value):

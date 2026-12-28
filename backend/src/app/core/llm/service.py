@@ -10,6 +10,7 @@ import uuid as uuid_pkg
 from ...schemas.llm_usage import LlmCallType
 from ..config import settings
 from ..db.database import local_session
+from .deadline import call_timeout_seconds
 from .provider import (
     LlmCompletionResult,
     LlmMessage,
@@ -69,6 +70,7 @@ class LlmService:
                 response_format=response_format,
                 tools=tools,
                 tool_choice=tool_choice,
+                timeout_seconds=call_timeout_seconds(),
             )
         )
         await record_usage(user_id=user_id, call_type=call_type, tier=tier, result=result)

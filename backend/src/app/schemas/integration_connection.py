@@ -34,6 +34,10 @@ class IntegrationConnection(TimestampSchema, IntegrationConnectionBase, UUIDSche
     channel_token: str | None = None
 
 
+class DisconnectRead(BaseModel):
+    status: str
+
+
 class AuthorizeUrlRead(BaseModel):
     """Returned by the Google and Notion `/connect` routes. The SPA calls them with a Bearer
     token and then navigates to `authorize_url` itself — a 302 from a `fetch` can't be

@@ -28,6 +28,7 @@ SETTINGS_FIELDS = (
     "work_start",
     "work_end",
     "work_days",
+    "nicknames",
 )
 
 

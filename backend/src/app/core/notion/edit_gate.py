@@ -77,7 +77,9 @@ async def masked_page_context(
     summary is itself a model call."""
     user = await crud_users.get(db=db, id=user_id)
     own_name = f"{user.get('first_name') or ''} {user.get('last_name') or ''}".strip() if user else None
-    redactor = Redactor(own_name, [user["email"]] if user and user.get("email") else [])
+    redactor = Redactor(
+        own_name, [user["email"]] if user and user.get("email") else [], user.get("nicknames") if user else None
+    )
     text = redactor.redact(render_full_page_text(blocks))
     return redactor, await clamp_item(text, user_id, max_tokens=settings.NOTION_MAX_PAGE_TOKENS)
 

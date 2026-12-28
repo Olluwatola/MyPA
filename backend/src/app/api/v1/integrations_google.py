@@ -51,6 +51,7 @@ from ...crud.crud_integration_connections import crud_integration_connections
 from ...crud.crud_users import crud_users
 from ...schemas.integration_connection import (
     AuthorizeUrlRead,
+    DisconnectRead,
     IntegrationConnectionCreateInternal,
     IntegrationConnectionRead,
     IntegrationType,
@@ -214,7 +215,7 @@ async def _upsert_connection(
         )
 
 
-@router.delete("/{integration_type}")
+@router.delete("/{integration_type}", response_model=DisconnectRead, status_code=200)
 async def disconnect_google_integration(
     integration_type: Literal["email", "calendar"],
     current_user: Annotated[dict, Depends(get_current_user)],

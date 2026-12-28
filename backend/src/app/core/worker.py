@@ -38,6 +38,7 @@ from .memory.extraction_jobs import run_conversation_extraction, sweep_stale_con
 from .notion.clarification import post_queued_clarifications
 from .notion.completion_sync import sync_status_to_notion
 from .notion.jobs import process_notion_content_updated, reconcile_notion_pages, run_notion_initial_extraction
+from .password_reset import send_password_reset_email
 from .scouring.jobs import apply_scouring_choice, enqueue_due_scouring, run_scouring_scan
 from .setup import build_llm_service, close_redis_cache_pool, create_redis_cache_pool
 from .tasks.jobs import TASK_FIELD_GUESS_MAX_TRIES, guess_task_fields
@@ -95,22 +96,24 @@ class WorkerSettings:
         func(process_calendar_webhook, max_tries=5, timeout=600),
         func(run_onboarding_ingestion, max_tries=ONBOARDING_MAX_TRIES, timeout=ONBOARDING_JOB_TIMEOUT_SECONDS),
         func(send_telegram_message, max_tries=5),
+        # One try: the person can ask again, and a retry could send two links.
+        func(send_password_reset_email, max_tries=1, keep_result=0),
         # max_tries=5 exists only to let the per-chat processing-lock contention retry
         # (see jobs.py's docstring) actually happen — a genuinely failed turn still just
         # propagates uncaught after the lock is held, which ARQ never retries regardless
         # of max_tries, so this does not reopen the door to duplicate side effects.
-        func(process_telegram_message, max_tries=5),
+        func(process_telegram_message, max_tries=5, timeout=600),
         func(process_telegram_callback, max_tries=5),
         # A failed resume propagates uncaught (ARQ won't retry it) rather than risk re-running a
         # just-executed write — same single-attempt contract as process_telegram_message.
-        func(resume_agent_run, max_tries=1),
+        func(resume_agent_run, max_tries=1, timeout=600),
         # Same single-attempt contract as resume_agent_run — a failed ask resume propagates uncaught.
-        func(resume_agent_ask, max_tries=1),
+        func(resume_agent_ask, max_tries=1, timeout=600),
         func(process_telegram_command, max_tries=3),
         # Single-attempt, like process_telegram_message after its lock: a failed in-app reply
         # propagates uncaught rather than risk a duplicate assistant row / duplicate SSE push.
         # timeout=600 (not ARQ's 300s default): the agent makes several sequential model calls
-        # (classify + the ReAct turns), each capped at the provider read timeout (240s), so a
+        # (classify + the ReAct turns), each capped at LLM_CHAT_TIMEOUT_SECONDS per attempt, so a
         # slow run — e.g. the ~140s Gemini turns of N-68 stacked — blows past 300s and ARQ kills
         # the job with TimeoutError before it can write/publish the reply. 600s fits the agent route.
         func(run_chat_reply, max_tries=1, timeout=600),

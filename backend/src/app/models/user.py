@@ -72,3 +72,7 @@ class User(Base, UUIDMixin, TimestampMixin):
     # is read in one place only (core/scouring/jobs.py) so 1.13 can fold it into the per-type switch.
     scouring_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
     scouring_telegram_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    # Sessions started before this are refused (core/security.py).
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+    # Other names the person goes by, comma-separated, so a "Hi Tola" is read as being for them.
+    nicknames: Mapped[str] = mapped_column(String(100), default="", server_default="")

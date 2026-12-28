@@ -53,6 +53,7 @@ class LlmProviderResponseFormat(BaseModel):
 
 class LlmProviderCompletionRequest(BaseModel):
     messages: list[LlmMessage]
+    timeout_seconds: float = 240  # one attempt, start to finish
     max_tokens: int | None = None
     response_format: LlmProviderResponseFormat | None = None
     tools: list[ToolDefinition] | None = None

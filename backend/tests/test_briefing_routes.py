@@ -34,6 +34,7 @@ def briefing_user(current_user_dict):
         "work_start": time(9),
         "work_end": time(17),
         "work_days": [0, 1, 2, 3, 4],
+        "nicknames": "",
     }
 
 

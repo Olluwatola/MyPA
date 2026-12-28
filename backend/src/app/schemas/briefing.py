@@ -43,6 +43,7 @@ class BriefingSettingsRead(BaseModel):
     work_start: time
     work_end: time
     work_days: list[int]
+    nicknames: str = ""
     # UTC instant of the next briefing; None when the briefing is off.
     next_briefing_at: datetime | None = None
 
@@ -62,6 +63,7 @@ class BriefingSettingsUpdate(BaseModel):
     work_start: time | None = None
     work_end: time | None = None
     work_days: list[Annotated[int, Field(ge=0, le=6)]] | None = None
+    nicknames: Annotated[str, Field(max_length=100)] | None = None
 
     @field_validator("work_days")
     @classmethod

@@ -12,4 +12,5 @@ class TokenPayload(BaseModel):
     sub: str
     jti: str
     exp: int
+    iat: float = 0  # tokens from before this claim count as older than any password change
     type: str

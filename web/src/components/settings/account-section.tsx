@@ -13,9 +13,15 @@ import { LogoutButton } from "@/components/logout-button";
 import { Button } from "@/components/ui/button";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { ApiError } from "@/lib/api/errors";
 import { useAuth } from "@/lib/auth/use-session";
-import { useChangePassword, useDeleteAccount } from "@/lib/settings/queries";
+import {
+  useBriefingSettings,
+  useChangePassword,
+  useDeleteAccount,
+  useUpdateBriefingSettings,
+} from "@/lib/settings/queries";
 import { InlineError } from "./inline-error";
 import { SettingsSection } from "./section";
 
@@ -89,6 +95,35 @@ function ChangePasswordForm() {
   );
 }
 
+/** Saved when the field loses focus. */
+function Nicknames() {
+  const settings = useBriefingSettings();
+  const update = useUpdateBriefingSettings();
+  if (!settings.data) return null;
+  const saved = settings.data.nicknames ?? "";
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor="nicknames">What people call you</Label>
+      <Input
+        id="nicknames"
+        key={saved}
+        defaultValue={saved}
+        maxLength={100}
+        placeholder="e.g. Tola, TJ"
+        onBlur={(event) => {
+          const value = event.target.value.trim();
+          if (value !== saved) update.mutate({ nicknames: value }, { onSuccess: () => toast.success("Saved") });
+        }}
+      />
+      <p className="text-sm text-ink-2">
+        Separate names with commas. A request to any of them counts as a request to you.
+      </p>
+      {update.isError && <InlineError>Couldn&apos;t save that. Try again.</InlineError>}
+    </div>
+  );
+}
+
 function DeleteAccount() {
   const { logout } = useAuth();
   const router = useRouter();
@@ -135,6 +170,8 @@ export function AccountSection() {
           <span className="text-sm font-medium text-ink">Email</span>
           <span className="text-sm text-ink-2">{email}</span>
         </div>
+
+        <Nicknames />
 
         <ChangePasswordForm />
 

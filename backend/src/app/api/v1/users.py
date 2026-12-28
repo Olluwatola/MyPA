@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Response, status
@@ -14,6 +15,7 @@ from ...core.exceptions.http_exceptions import (
 )
 from ...core.security import (
     blacklist_token,
+    create_refresh_token,
     decode_token_ignoring_expiry,
     get_password_hash,
     oauth2_scheme,
@@ -21,6 +23,7 @@ from ...core.security import (
 )
 from ...crud.crud_users import crud_users
 from ...schemas.user import UserCreate, UserCreateInternal, UserRead
+from .login import _set_refresh_cookie
 
 router = APIRouter(tags=["users"])
 
@@ -58,6 +61,7 @@ async def read_current_user(current_user: Annotated[dict, Depends(get_current_us
 @router.patch("/users/me/password", status_code=status.HTTP_204_NO_CONTENT)
 async def patch_current_user_password(
     body: PasswordChangeRequest,
+    response: Response,
     current_user: Annotated[dict, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(async_get_db)],
 ) -> None:
@@ -69,10 +73,13 @@ async def patch_current_user_password(
         raise UnauthorizedException("Current password is incorrect.")
 
     await crud_users.update(
-        db=db, object={"hashed_password": get_password_hash(body.new_password)}, id=current_user["id"]
+        db=db,
+        object={"hashed_password": get_password_hash(body.new_password), "password_changed_at": datetime.now(UTC)},
+        id=current_user["id"],
     )
-    # shortcut: the current access/refresh tokens are left valid — a password change doesn't
-    # invalidate the live session in this single-user app. Blacklist them here if that changes.
+    # Every older token is now refused; this device gets a new refresh cookie and carries on through 401 -> refresh.
+    refresh_token, _ = await create_refresh_token(user_id=current_user["id"])
+    _set_refresh_cookie(response, refresh_token)
 
 
 @router.delete("/users/me", status_code=status.HTTP_204_NO_CONTENT)

@@ -26,6 +26,7 @@ function serve(settings: Partial<BriefingSettings> = {}) {
     work_start: "09:00:00",
     work_end: "17:00:00",
     work_days: [0, 1, 2, 3, 4],
+    nicknames: "",
     ...settings,
   };
   server.use(

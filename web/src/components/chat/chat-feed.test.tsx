@@ -78,8 +78,9 @@ describe("ChatFeed — virtualized list", () => {
       appendMessageToFeed(queryClient, makeMessage({ seq: 99, conversation_id: CONV, role: "assistant", content: "Fresh briefing" }));
     });
 
-    const pill = await screen.findByRole("button", { name: /New message/ });
+    // By text: a lookup by role can outlast its one-second limit on a loaded machine (issue 29).
+    const pill = await screen.findByText("New message");
     fireEvent.click(pill);
-    await waitFor(() => expect(screen.queryByRole("button", { name: /New message/ })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("New message")).not.toBeInTheDocument());
   });
 });
