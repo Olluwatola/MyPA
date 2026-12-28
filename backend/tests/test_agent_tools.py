@@ -2,13 +2,15 @@
 scopes to the user, formats a plain-text observation, and returns a "nothing found" string
 rather than raising on an empty result."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
+from uuid6 import uuid7
 
+from src.app.core.llm import agent_tools
 from src.app.core.llm.agent import ToolActionFailed
 from src.app.core.llm.agent_tools import (
     _complete_task,
@@ -17,7 +19,9 @@ from src.app.core.llm.agent_tools import (
     _get_item_origin,
     _link_task_to_goal,
     _list_goals,
+    _match_rules,
     _read_calendar,
+    _remove_briefing_rule,
     _search_memory,
     _search_tasks,
     _simulate_schedule,
@@ -90,7 +94,7 @@ class TestSearchMemory:
 
 @pytest.fixture(autouse=True)
 def utc_user():
-    with patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"timezone": "UTC"})):
+    with patch("src.app.crud.crud_users.crud_users.get", new=AsyncMock(return_value={"timezone": "UTC"})):
         yield
 
 
@@ -341,3 +345,57 @@ class TestItemOrigin:
     async def test_bad_arguments_raise(self, mock_db):
         with pytest.raises(ToolActionFailed):
             await _get_item_origin(mock_db, uuid4(), {"item_type": "event", "name": "x"})
+
+
+class TestSearchTasksDue:
+    @pytest.mark.asyncio
+    async def test_overdue_is_filtered_in_sql_before_the_limit(self, mock_db):
+        with (
+            patch(f"{MODULE}.crud_tasks.get_multi", new=AsyncMock(return_value={"data": []})) as get_multi,
+            patch(f"{MODULE}._user_zone", new=AsyncMock(return_value=UTC)),
+        ):
+            await _search_tasks(mock_db, uuid4(), {"due": "overdue"})
+
+        assert get_multi.call_args.kwargs["due_date__lt"] == datetime.now(UTC).date()
+        assert get_multi.call_args.kwargs["sort_columns"] == "due_date"
+
+
+class TestRemoveBriefingRule:
+    @pytest.mark.asyncio
+    async def test_forget_that_rule_binds_the_newest_and_invalidates_only_it(self, mock_db):
+        rules = [{"id": uuid4(), "text": "lead with deadlines"}, {"id": uuid4(), "text": "no standups"}]
+        with patch(f"{MODULE}.crud_briefing_corrections") as crud, patch(f"{MODULE}.log_rule_change", new=AsyncMock()):
+            crud.get_multi = AsyncMock(return_value={"data": rules})
+            crud.update = AsyncMock()
+            prepared = await _match_rules(mock_db, uuid4(), {})
+            await _remove_briefing_rule(mock_db, uuid4(), {"ids": prepared.ids})
+
+        assert prepared.ids == [str(rules[0]["id"])]
+        crud.update.assert_awaited_once()
+
+
+class TestUpdateTask:
+    @pytest.mark.asyncio
+    async def test_a_change_sets_the_manual_edit_flags(self, mock_db):
+        task = {"id": uuid7(), "title": "Go to gym"}
+        with (
+            patch.object(agent_tools, "_open_tasks", new=AsyncMock(return_value=[task])),
+            patch.object(agent_tools.crud_tasks, "update", new=AsyncMock()) as update,
+        ):
+            args = {"query": "gym", "due_date": "2027-01-01", "urgency": "high"}
+            await agent_tools._update_task(mock_db, uuid7(), args)
+
+        assert update.await_args.kwargs["object"] == {
+            "due_date": date(2027, 1, 1), "urgency": "high", "urgency_manually_set": True,
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_bad_date_changes_nothing(self, mock_db):
+        with pytest.raises(ToolActionFailed):
+            await agent_tools._update_task(mock_db, uuid7(), {"query": "gym", "due_date": "Friday"})
+
+    def test_only_task_and_goal_writes_offer_always(self):
+        always = {t.definition.name for t in agent_tools.AGENT_TOOLS if t.writes and t.always_allowed}
+        assert always == {
+            "create_task", "update_task", "complete_task", "create_goal", "update_goal_status", "link_task_to_goal",
+        }

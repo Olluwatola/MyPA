@@ -32,8 +32,10 @@ from .integrations.jobs import (
     renew_watches_before_expiry,
     run_onboarding_ingestion,
 )
+from .items.passed import close_passed_tasks
 from .llm.embedding_model import init_embedding_model
 from .memory.extraction_jobs import run_conversation_extraction, sweep_stale_conversation_extractions
+from .notion.clarification import post_queued_clarifications
 from .notion.completion_sync import sync_status_to_notion
 from .notion.jobs import process_notion_content_updated, reconcile_notion_pages, run_notion_initial_extraction
 from .scouring.jobs import apply_scouring_choice, enqueue_due_scouring, run_scouring_scan
@@ -143,6 +145,8 @@ class WorkerSettings:
         # Daily safety net for users with the briefing OFF — briefing users get the PRD's
         # just-in-time re-check before each briefing instead (core/notion/jobs.py).
         cron(reconcile_notion_pages, hour=5, minute=0),  # daily, arbitrary time
+        cron(post_queued_clarifications, minute=20),  # hourly
+        cron(close_passed_tasks, minute=40),  # hourly
         cron(enqueue_due_briefings, minute=set(range(0, 60, 5))),  # every 5 min
         cron(enqueue_due_scouring, minute=set(range(0, 60, 5))),  # every 5 min (Feature 1.12)
         # Crash backstop for the debounced memory extraction (Feature 1.10.8): catches conversations

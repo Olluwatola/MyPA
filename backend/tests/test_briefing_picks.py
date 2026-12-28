@@ -126,7 +126,7 @@ class TestApplyTypedPick:
         with (
             patch(f"{MODULE}.resolve_message", new=AsyncMock(return_value=True)) as mock_resolve,
             patch(f"{MODULE}.crud_conversations") as mock_conv,
-            patch(f"{MODULE}.capture_briefing_correction", new=AsyncMock()),
+            patch(f"{MODULE}.capture_briefing_correction", new=AsyncMock(return_value=None)),
         ):
             mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             outcome = await picks.apply_typed_pick(
@@ -137,7 +137,7 @@ class TestApplyTypedPick:
                 user_text="let's do the deadline one",
                 channel="telegram",
             )
-        assert outcome == "accepted"
+        assert outcome is None  # no standing rule in it
         assert mock_resolve.call_args.kwargs == {
             "option_id": "1",
             "text": "let's do the deadline one",
@@ -149,7 +149,7 @@ class TestApplyTypedPick:
         with (
             patch(f"{MODULE}.resolve_message", new=AsyncMock(return_value=True)) as mock_resolve,
             patch(f"{MODULE}.crud_conversations") as mock_conv,
-            patch(f"{MODULE}.capture_briefing_correction", new=AsyncMock()) as mock_capture,
+            patch(f"{MODULE}.capture_briefing_correction", new=AsyncMock(return_value=None)) as mock_capture,
         ):
             mock_conv.get = AsyncMock(return_value=_conv(datetime.now(UTC).date()))
             await picks.apply_typed_pick(
@@ -173,7 +173,7 @@ class TestApplyTypedPick:
                 MagicMock(), _user(), _briefing(), BriefingPickDraft(kind="option", option_id="1"),
                 user_text="1", channel="telegram",
             )  # fmt: skip
-        assert outcome == "already_answered"
+        assert outcome is None
 
 
 class TestSaveFollowUp:

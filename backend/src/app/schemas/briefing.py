@@ -37,6 +37,12 @@ class BriefingSettingsRead(BaseModel):
     briefing_time: time
     timezone: str
     briefing_telegram_enabled: bool
+    # The user's hours (1.20). `work_days` is Monday=0.
+    awake_start: time
+    awake_end: time
+    work_start: time
+    work_end: time
+    work_days: list[int]
     # UTC instant of the next briefing; None when the briefing is off.
     next_briefing_at: datetime | None = None
 
@@ -51,8 +57,18 @@ class BriefingSettingsUpdate(BaseModel):
     briefing_time: time | None = None
     timezone: IanaTimezone | None = None
     briefing_telegram_enabled: bool | None = None
+    awake_start: time | None = None
+    awake_end: time | None = None
+    work_start: time | None = None
+    work_end: time | None = None
+    work_days: list[Annotated[int, Field(ge=0, le=6)]] | None = None
 
-    @field_validator("briefing_time")
+    @field_validator("work_days")
+    @classmethod
+    def each_day_once(cls, value: list[int] | None) -> list[int] | None:
+        return None if value is None else sorted(set(value))
+
+    @field_validator("briefing_time", "awake_start", "awake_end", "work_start", "work_end")
     @classmethod
     def whole_minutes(cls, value: time | None) -> time | None:
         if value is None:

@@ -81,8 +81,9 @@ CLARIFICATION_TOOLS: list[Tool] = [
         definition=ToolDefinition(
             name="read_notion_clarification",
             description=(
-                "Read the Notion block that needs clarifying and the rest of its page, with a link to open it. "
-                "Use this before you ask or answer, so you're working from the real content."
+                "Read the Notion block that is waiting for clarification, the rest of its page and a link to it. "
+                "Use it before you ask or answer about that block. Not for any other Notion page. "
+                "No parameters. Returns the text, or says nothing is waiting."
             ),
             parameters={"type": "object", "properties": {}},
         ),
@@ -92,8 +93,10 @@ CLARIFICATION_TOOLS: list[Tool] = [
         definition=ToolDefinition(
             name="link_notion_block_to_goal",
             description=(
-                "Resolve the clarification by linking the Notion block to one of the user's open goals "
-                "(matched by a title substring). If it's genuinely new, create the goal first, then link it."
+                "Settle the pending Notion clarification by linking that block to one of the user's open goals. "
+                "Use it once the user has said which goal it belongs to; if the goal is new, call create_goal "
+                "first. Not for linking tasks to goals. goal_query is part of the goal's title. Asks the user "
+                "to confirm; returns what was linked."
             ),
             parameters={
                 "type": "object",
@@ -103,6 +106,7 @@ CLARIFICATION_TOOLS: list[Tool] = [
         ),
         handler=_link_notion_block_to_goal,
         writes=True,
+        always_allowed=True,
         confirm_label=lambda a: f"Link that Notion block to the goal matching “{a.get('goal_query', '')}”?",
     ),
 ]

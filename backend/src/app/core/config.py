@@ -3,8 +3,10 @@ import re
 from enum import Enum
 
 from dotenv import load_dotenv
-from pydantic import SecretStr, computed_field, model_validator
+from pydantic import SecretStr, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .integrations.google_scopes import REQUIRED_SCOPES
 
 
 class AppSettings(BaseSettings):
@@ -152,6 +154,12 @@ class GoogleIntegrationSettings(BaseSettings):
     GOOGLE_GMAIL_CALENDAR_SCOPES: str = (
         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly"
     )
+    @field_validator("GOOGLE_GMAIL_CALENDAR_SCOPES")
+    @classmethod
+    def with_required_scopes(cls, value: str) -> str:
+        """An .env written before a permission was needed still asks for it."""
+        return " ".join(dict.fromkeys([*value.split(), *REQUIRED_SCOPES]))
+
     # Public HTTPS URL Calendar's events.watch() pushes change notifications to.
     GOOGLE_CALENDAR_WEBHOOK_URL: str = "http://localhost:8000/api/v1/webhooks/google/calendar"
 
@@ -257,9 +265,11 @@ class MemorySettings(BaseSettings):
 class TaskSettings(BaseSettings):
     # Near-duplicate skip for extracted tasks (email/conversation/calendar only — Notion
     # dedups via its kept notion_block_link rows). Decided 2026-09-24.
-    TASK_DEDUP_SIMILARITY_THRESHOLD: float = 0.85
+    # Since 1.20 this only shortlists: pairs at or above it are put to the duplicate judge.
+    TASK_DEDUP_SIMILARITY_THRESHOLD: float = 0.45
     # 1.18: how close a title must be to one the assistant already handled in that message.
     HANDLED_TITLE_SIMILARITY: float = 0.75
+    NOTION_DAILY_QUESTION_LIMIT: int = 7
     CONFIRMATION_TTL_HOURS: int = 24  # an unanswered write confirmation expires (1.19)
     TASK_DEDUP_LOOKBACK_DAYS: int = 60
     # Upper bound on how many existing tasks one dedup pass compares against (newest first).
@@ -270,7 +280,7 @@ class GoalSettings(BaseSettings):
     # Near-duplicate skip for goals auto-created from chat/email and for onboarding
     # suggestions (Notion dedups via notion_block_link). Same values as tasks today, kept
     # separate so each can be tuned on real data. Decided 2026-09-24.
-    GOAL_DEDUP_SIMILARITY_THRESHOLD: float = 0.85
+    GOAL_DEDUP_SIMILARITY_THRESHOLD: float = 0.45
     GOAL_DEDUP_LOOKBACK_DAYS: int = 60
     GOAL_DEDUP_MAX_EXISTING_GOALS: int = 200
     # Cosine threshold for grouping a run's onboarding summaries into topic clusters before

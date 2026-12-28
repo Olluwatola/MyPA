@@ -126,6 +126,30 @@ def calendar_updated_at(event: dict[str, Any]) -> datetime | None:
     return datetime.fromisoformat(updated) if updated else None
 
 
+async def calendar_write_event(
+    access_token: str, method: str, event_id: str | None, body: dict[str, Any] | None, *, notify: bool
+) -> dict[str, Any]:
+    """Create (`POST`, no id), change (`PATCH`) or remove (`DELETE`) one event on the primary calendar.
+    `notify` makes Google email the guests. Returns the event, or {} after a delete."""
+    url = CALENDAR_EVENTS_BASE if event_id is None else f"{CALENDAR_EVENTS_BASE}/{event_id}"
+    async with httpx.AsyncClient() as client:
+
+        async def _call() -> httpx.Response:
+            return await client.request(
+                method,
+                url,
+                headers=_headers(access_token),
+                params={"sendUpdates": "all" if notify else "none"},
+                json=body,
+                timeout=30.0,
+            )
+
+        response = await execute_with_retry(_call, retryable_status_codes=RETRYABLE_STATUS_CODES)
+    response.raise_for_status()
+    data: dict[str, Any] = response.json() if response.content else {}
+    return data
+
+
 def parse_calendar_event(event: dict[str, Any]) -> str:
     summary = event.get("summary", "(no title)")
     description = event.get("description", "")

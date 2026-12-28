@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { AccountSection } from "./account-section";
 import { BriefingSection } from "./briefing-section";
 import { GoalSynthesisSection } from "./goal-synthesis-section";
+import { HoursSection } from "./hours-section";
 import { IntegrationsSection } from "./integrations-section";
 import { NotificationsSection } from "./notifications-section";
 import { PrivacySection } from "./privacy-section";
@@ -41,6 +42,7 @@ function pane(category: Category): ReactNode {
       return (
         <div className="flex flex-col gap-8">
           <BriefingSection />
+          <HoursSection />
           <NotificationsSection />
         </div>
       );

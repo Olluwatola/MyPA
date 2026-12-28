@@ -29,6 +29,11 @@ def briefing_user(current_user_dict):
         "briefing_time": time(7, 0),
         "briefing_telegram_enabled": True,
         "last_briefing_sent_at": None,
+        "awake_start": time(7),
+        "awake_end": time(22),
+        "work_start": time(9),
+        "work_end": time(17),
+        "work_days": [0, 1, 2, 3, 4],
     }
 
 

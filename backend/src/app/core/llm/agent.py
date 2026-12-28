@@ -24,8 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..briefing.schedule import TODAY_PREFIX
 from ..logger import logging
+from ..privacy.audit import record_pass, record_reinsertion
+from ..privacy.redact import Redactor
 from . import service
-from .provider import LlmMessage, LlmTier, ToolCall, ToolDefinition
+from .provider import LlmCompletionResult, LlmMessage, LlmTier, ToolCall, ToolDefinition
+from .transcript import run_transcript
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +62,9 @@ class Prepared:
     ids: list[str]
     titles: list[str]
     keep_label: str  # the "none of them" button when there are several
+    # Values fixed at match time, saved with the paused call over whatever the model sent, so what
+    # runs is what was shown.
+    arguments: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -75,6 +81,11 @@ class Tool:
     # Matches the items first, so the user approves named ones; the matched ids are saved with the
     # paused call. Such a write always asks: a stored "Always" grant is ignored.
     prepare: Callable[[AsyncSession, uuid_pkg.UUID, dict], Awaitable[Prepared]] | None = None
+    # Whether the user may answer "Always" (1.20). Off unless a tool opts in: anything that reaches
+    # outside the app's own tasks and goals asks every time.
+    always_allowed: bool = False
+    # Its result carries outside text (email, calendar, contacts), masked before the model sees it.
+    outside: bool = False
 
 
 @dataclass
@@ -208,6 +219,8 @@ async def _drive(
     assert service.llm_service is not None
     registry = {t.definition.name: t for t in tools}
     tool_defs = [t.definition for t in tools]
+    outside = {name for name, t in registry.items() if t.outside}
+    redactor = Redactor()  # one token map for every call of this drive; saved run state stays unmasked
 
     while True:
         # Drain the current assistant turn's tool calls; a write without a grant suspends.
@@ -220,6 +233,7 @@ async def _drive(
                 )
             if tool is not None and tool.prepare is not None:
                 try:
+                    run_transcript.set(work)
                     prepared = await tool.prepare(db, user_id, call.arguments)
                 except ToolActionFailed as exc:
                     pending.pop(0)
@@ -228,7 +242,8 @@ async def _drive(
                     failures.append(str(exc))
                     work.append(LlmMessage(role="tool", tool_call_id=call.id, content=str(exc)))
                     continue
-                call = call.model_copy(update={"arguments": {**call.arguments, "ids": prepared.ids}})
+                arguments = {**call.arguments, **prepared.arguments, "ids": prepared.ids}
+                call = call.model_copy(update={"arguments": arguments})
                 pending[0] = call
                 several = len(prepared.ids) > 1
                 return AgentSuspended(
@@ -237,11 +252,12 @@ async def _drive(
                     options=prepared.titles if several else [], multiselect=several, allow_always=False,
                     keep_label=prepared.keep_label,
                 )
-            if tool is not None and tool.writes and call.name not in grants:
+            if tool is not None and tool.writes and not (tool.always_allowed and call.name in grants):
                 return AgentSuspended(
                     call.name, call.arguments,
                     tool.confirm_label(call.arguments) if tool.confirm_label else f"Run {call.name}?",
                     _serialize(work, pending, step, tier, made, outcomes, failures, max_steps), tool_calls=made,
+                    allow_always=tool.always_allowed,
                 )
             pending.pop(0)
             made.append((call.name, call.arguments))
@@ -255,15 +271,14 @@ async def _drive(
 
         if step > max_steps:
             break
-        result = await service.llm_service.complete(
-            tier=tier, messages=work, tools=tool_defs, tool_choice="auto", user_id=user_id, call_type="agent",
-            enforce_cap=enforce_cap,
+        result = await _ask_model(
+            work, redactor, outside, user_id, tier=tier, tools=tool_defs, tool_choice="auto", enforce_cap=enforce_cap
         )
         step += 1
         if result.stop_reason != "tool_use" or not result.tool_calls:
             if failures:
                 return await _verify_reply(
-                    work, result.text, failures, tier, step, made, outcomes, user_id, enforce_cap
+                    work, result.text, failures, tier, step, made, outcomes, user_id, enforce_cap, redactor, outside
                 )
             return AgentResult(text=result.text, steps=step, tool_calls=made, tool_outcomes=outcomes)
         work.append(LlmMessage(role="assistant", content=result.text or None, tool_calls=result.tool_calls))
@@ -272,12 +287,45 @@ async def _drive(
     # Budget exhausted mid-tool-use: one final no-tools call so the user gets a reply, not nothing.
     if failures:
         work.append(LlmMessage(role="system", content=_verify_note(failures)))
-    final = await service.llm_service.complete(
-        tier=tier, messages=work, user_id=user_id, call_type="agent", enforce_cap=enforce_cap
-    )
+    final = await _ask_model(work, redactor, outside, user_id, tier=tier, enforce_cap=enforce_cap)
     return AgentResult(
         text=final.text, steps=max_steps, tool_calls=made, tool_outcomes=outcomes, verified=bool(failures)
     )
+
+
+async def _ask_model(
+    work: list[LlmMessage],
+    redactor: Redactor,
+    outside: set[str],
+    user_id: uuid_pkg.UUID,
+    **options: Any,
+) -> LlmCompletionResult:
+    """One agent model call. Outside tools' results are masked on the way out, and the real values put
+    back into the reply and the tool arguments."""
+    assert service.llm_service is not None
+    names = {call.id: call.name for m in work for call in (m.tool_calls or [])}
+    sent, masked = [], []
+    for message in work:
+        if message.role == "tool" and names.get(message.tool_call_id or "") in outside:
+            message = message.model_copy(update={"content": redactor.redact(message.content or "")})
+            masked.append(message.content or "")
+        sent.append(message)
+    audit = {"user_id": user_id, "call_type": "agent", "source_type": "tool_result"}
+    if masked:
+        await record_pass(redactor, "\n".join(masked), **audit)
+    result = await service.llm_service.complete(messages=sent, user_id=user_id, call_type="agent", **options)
+    if not redactor.tokens:
+        return result
+    result = result.model_copy(
+        update={
+            "text": redactor.restore(result.text or ""),
+            "tool_calls": [
+                c.model_copy(update={"arguments": redactor.restore_deep(c.arguments)}) for c in result.tool_calls or []
+            ],
+        }
+    )
+    await record_reinsertion(redactor, **audit)
+    return result
 
 
 def _verify_note(failures: list[str]) -> str:
@@ -293,18 +341,16 @@ def _verify_note(failures: list[str]) -> str:
 async def _verify_reply(
     work: list[LlmMessage], draft: str, failures: list[str], tier: LlmTier, step: int,
     made: list[tuple[str, dict]], outcomes: list[tuple[str, bool]], user_id: uuid_pkg.UUID, enforce_cap: bool,
+    redactor: Redactor, outside: set[str],
 ) -> AgentResult:
     """One light self-reflection pass (spec §5): the model re-checks its draft against the
     writes that didn't happen, so the reply can't claim a create/complete that failed."""
-    assert service.llm_service is not None
     work = [
         *work,
         LlmMessage(role="assistant", content=draft),
         LlmMessage(role="system", content=_verify_note(failures)),
     ]
-    verified = await service.llm_service.complete(
-        tier=tier, messages=work, user_id=user_id, call_type="agent", enforce_cap=enforce_cap
-    )
+    verified = await _ask_model(work, redactor, outside, user_id, tier=tier, enforce_cap=enforce_cap)
     return AgentResult(text=verified.text, steps=step, tool_calls=made, tool_outcomes=outcomes, verified=True)
 
 

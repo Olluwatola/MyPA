@@ -104,7 +104,9 @@ function hasSeq(data: FeedData | undefined, seq: number): boolean {
 export function appendMessageToFeed(queryClient: QueryClient, message: Message): void {
   const key = queryKeys.feed.conversation(message.conversation_id);
   const current = queryClient.getQueryData<FeedData>(key);
-  if (hasSeq(current, message.seq)) return;
+  // A seq seen before is a repeat, unless it is a recent message coming back answered.
+  const answered = message.resolved_at && current?.pages[0]?.data.some((m) => m.id === message.id);
+  if (hasSeq(current, message.seq) && !answered) return;
   queryClient.setQueryData<FeedData>(key, (data) => upsertNewest(data, message));
 }
 

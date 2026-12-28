@@ -12,9 +12,25 @@ import pytest
 from uuid6 import uuid7
 
 from src.app.core.items import dedup
+from src.app.core.llm import duplicate_judge
 from src.app.schemas.memory_extraction_record import ExtractedGoal, ExtractedTaskCandidate
 
 MODULE = "src.app.core.items.dedup"
+
+
+@pytest.fixture(autouse=True)
+def _judge_says_same():
+    """Every shortlisted pair is the same item, and no audit row reaches a database."""
+
+    async def same(_user_id, pairs):
+        return set(range(len(pairs)))
+
+    with (
+        patch(f"{MODULE}.judge_duplicates", new=same),
+        patch(f"{MODULE}.crud_ai_access_audits.create", new=AsyncMock()),
+        patch(f"{MODULE}.crud_ai_decision_logs.create", new=AsyncMock()),
+    ):
+        yield
 
 
 def _vector(similarity_to_base: float) -> list[float]:
@@ -121,37 +137,61 @@ class TestLoadDedupPool:
         assert abs((datetime.now(UTC) - timedelta(days=60)) - cutoff) < timedelta(seconds=5)
 
 
-class TestFindBestMatch:
-    def test_exactly_threshold_matches(self):
-        task = _pool_task()
-        assert dedup.find_best_match(BASE, [task], [_vector(0.85)], 0.85) == (task, pytest.approx(0.85))
+class TestFindDuplicates:
+    async def _find(self, new, existing, scores):
+        """`scores`: each title's similarity to the first one."""
+        vectors = [_vector(s) for s in scores]
+        with (
+            patch(f"{MODULE}.embed_texts", new=AsyncMock(return_value=vectors)),
+            patch(f"{MODULE}.judge_duplicates", new=AsyncMock(return_value=set())) as judge,
+        ):
+            found = await dedup.find_duplicates(uuid7(), dedup.task_dedup_spec(), new, existing)
+        return found, judge.await_args.args[1]
 
-    def test_just_below_threshold_does_not_match(self):
-        assert dedup.find_best_match(BASE, [_pool_task()], [_vector(0.849)], 0.85) is None
+    @pytest.mark.asyncio
+    async def test_the_same_title_needs_no_model(self):
+        old = _pool_task(title="Go to  Gym")
+        (_, matches, _), asked = await self._find([{"title": "go to gym"}], [old], [1.0, 0.1])
+        assert matches == [old] and asked == []
 
-    def test_highest_score_wins(self):
-        low, high = _pool_task(), _pool_task()
-        match = dedup.find_best_match(BASE, [low, high], [_vector(0.86), _vector(0.95)], 0.85)
-        assert match is not None and match[0] is high
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("new", "old"),
+        [
+            ("Send invoice 1043", "Send invoice 1042"),
+            ("Submit Q2 report", "Submit Q1 report"),
+            ("Friday standup prep", "Monday standup prep"),
+            ("Pay February rent", "Pay January rent"),
+        ],
+    )
+    async def test_different_numbers_or_dates_are_never_asked_about(self, new, old):
+        (_, matches, _), asked = await self._find([{"title": new}], [_pool_task(title=old)], [1.0, 0.95])
+        assert matches == [None] and asked == []
+
+    @pytest.mark.asyncio
+    async def test_a_later_due_date_on_a_done_item_is_a_new_one(self):
+        old = _pool_task(title="Pay rent", status="done", due_date=date(2026, 10, 1))
+        new = {"title": "Pay rent", "due_date": date(2026, 11, 1)}
+        (_, matches, _), asked = await self._find([new], [old], [1.0, 1.0])
+        assert matches == [None] and asked == []
+
+    @pytest.mark.asyncio
+    async def test_the_judge_decides_the_look_alikes_it_is_shown(self):
+        old = _pool_task(title="Gym")
+        (_, matches, shown), asked = await self._find([{"title": "Go to Gym"}], [old], [1.0, 0.63])
+        assert len(asked) == 1 and shown == [old]
+        assert matches == [None]  # the judge said no
 
 
-class TestMergeCandidateDuplicates:
-    def test_duplicates_collapse_into_highest_confidence_with_blanks_merged(self):
-        strong = _candidate(confidence=0.95)
-        weak = _candidate(confidence=0.75, due_date=date(2026, 10, 2), description="By Friday")
-        kept = dedup.merge_candidate_duplicates(dedup.task_dedup_spec(), [weak, strong], [BASE, _vector(0.9)])
-
-        assert len(kept) == 1
-        merged, _ = kept[0]
-        assert merged.confidence == 0.95
-        assert merged.due_date == date(2026, 10, 2)
-        assert merged.description == "By Friday"
-
-    def test_different_candidates_both_kept(self):
-        kept = dedup.merge_candidate_duplicates(
-            dedup.task_dedup_spec(), [_candidate(), _candidate(title="Call mum")], [BASE, _vector(0.2)]
-        )
-        assert len(kept) == 2
+class TestJudgeDuplicates:
+    @pytest.mark.asyncio
+    async def test_a_failed_call_keeps_both(self):
+        with (
+            patch.object(duplicate_judge.service, "llm_service", MagicMock()),
+            patch.object(duplicate_judge, "record_pass", new=AsyncMock()),
+            patch.object(duplicate_judge, "run_with_validation_retry", new=AsyncMock(side_effect=RuntimeError)),
+        ):
+            assert await duplicate_judge.judge_duplicates(uuid7(), [("a", "b")]) == set()
 
 
 class TestFillBlanks:
@@ -274,7 +314,7 @@ class TestResolveCandidates:
     @pytest.mark.asyncio
     async def test_below_threshold_is_created(self, mock_db):
         candidate = _candidate()
-        to_create, mock_crud, _ = await self._resolve(mock_db, [_pool_task()], [candidate], [BASE, _vector(0.84)])
+        to_create, mock_crud, _ = await self._resolve(mock_db, [_pool_task()], [candidate], [BASE, _vector(0.44)])
         assert to_create == [candidate]
         mock_crud.update.assert_not_called()
 
@@ -347,5 +387,5 @@ class TestResolveGoalCandidates:
     @pytest.mark.asyncio
     async def test_below_threshold_is_created(self, mock_db):
         candidate = _goal()
-        to_create, _, _ = await self._resolve(mock_db, [_pool_goal()], [candidate], [BASE, _vector(0.84)])
+        to_create, _, _ = await self._resolve(mock_db, [_pool_goal()], [candidate], [BASE, _vector(0.44)])
         assert to_create == [candidate]

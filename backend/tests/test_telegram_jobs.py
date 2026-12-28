@@ -362,7 +362,9 @@ class TestTypedBriefingPick:
             ),
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
             patch(f"{MODULE}.generate_chat_reply", new=AsyncMock(return_value=reply)),
-            patch(f"{MODULE}.apply_typed_pick", new=AsyncMock(side_effect=apply_side_effect)) as mock_apply,
+            patch(
+                f"{MODULE}.apply_typed_pick", new=AsyncMock(side_effect=apply_side_effect, return_value=None)
+            ) as mock_apply,
         ):
             mock_conv.create = AsyncMock()
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})

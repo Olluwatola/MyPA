@@ -131,5 +131,11 @@ class SuggestedGoal(BaseModel):
     extends_goal_id: uuid_pkg.UUID | None = None
 
 
+class SynthesisGoal(SuggestedGoal):
+    """What the synthesis model returns; `items` (the summaries it rests on) is checked, then dropped."""
+
+    items: list[int] = Field(default_factory=list)
+
+
 class GoalSynthesisResult(BaseModel):
-    suggested_goals: list[SuggestedGoal] = Field(default_factory=list)
+    suggested_goals: list[SynthesisGoal] = Field(default_factory=list)

@@ -43,9 +43,11 @@ class TestRecordBriefingCorrection:
     async def test_creates_a_row_with_the_text(self, mock_db):
         user_id = uuid7()
         with patch(f"{MODULE}.crud_briefing_corrections") as mock_crud:
-            mock_crud.create = AsyncMock()
-            await record_briefing_correction(mock_db, user_id, "lead with revenue")
+            mock_crud.create = AsyncMock(return_value={"id": uuid7()})
+            with patch(f"{MODULE}.crud_ai_decision_logs.create", new=AsyncMock()) as log:
+                await record_briefing_correction(mock_db, user_id, "lead with revenue")
 
+        assert "lead with revenue" not in str(log.await_args.kwargs["object"])  # ids only
         obj = mock_crud.create.await_args.kwargs["object"]
         assert obj.user_id == user_id and obj.text == "lead with revenue"
 
@@ -58,8 +60,11 @@ class TestCaptureBriefingCorrection:
             patch(f"{MODULE}.classify_briefing_correction", new=AsyncMock(return_value="lead with deadlines")),
             patch(f"{MODULE}.crud_briefing_corrections") as mock_crud,
         ):
-            mock_crud.create = AsyncMock()
-            await capture_briefing_correction(mock_db, user_id, "ugh, deadlines first")
+            mock_crud.create = AsyncMock(return_value={"id": uuid7()})
+            with patch(f"{MODULE}.crud_ai_decision_logs.create", new=AsyncMock()):
+                saved = await capture_briefing_correction(mock_db, user_id, "ugh, deadlines first")
+
+        assert saved == "lead with deadlines"
 
         assert mock_crud.create.await_args.kwargs["object"].text == "lead with deadlines"
 

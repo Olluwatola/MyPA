@@ -14,24 +14,28 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...crud.crud_ai_access_audits import crud_ai_access_audits
+from ...crud.crud_briefing_corrections import crud_briefing_corrections
 from ...crud.crud_goals import crud_goals
 from ...crud.crud_integration_connections import crud_integration_connections
 from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
 from ...crud.crud_messages import crud_messages
 from ...crud.crud_tasks import crud_tasks
-from ...crud.crud_users import crud_users
 from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
+from ...schemas.briefing_correction import BriefingCorrectionRead
 from ...schemas.goal import GoalCreateInternal, GoalRead
 from ...schemas.item_origin import ItemOrigin
 from ...schemas.message import MessageExtractionRead
 from ...schemas.task import TaskCreateInternal, TaskRead
-from ..briefing.schedule import user_zone
+from ..briefing.corrections import log_rule_change
 from ..goals.context import format_goals_for_chat, load_open_goals
 from ..integrations.google_calendar import calendar_list_events, parse_calendar_event
 from ..integrations.token_refresh import get_valid_access_token
 from ..items.deletion import delete_item, undelete_item
+from ..items.sticky import TASK_STICKY_FLAGS, manual_edit_flags
 from ..utils import queue
 from .agent import Prepared, Tool, ToolActionFailed
+from .agent_calendar_tools import CALENDAR_TOOLS, _user_zone, log_reads
+from .agent_mail_tools import MAIL_TOOLS
 from .provider import ToolDefinition
 from .retrieval import search_similar_memories
 
@@ -51,7 +55,7 @@ def _agent_origin() -> dict[str, Any] | None:
     return origin.as_json() if origin else None
 
 
-CREATE_TOOLS = ("create_task", "create_goal")
+CREATE_TOOLS = ("create_task", "create_goal", "create_event")
 
 
 async def mark_handled(db: AsyncSession, tool_name: str, arguments: dict) -> None:
@@ -95,13 +99,18 @@ async def _search_tasks(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) ->
     filters: dict[str, Any] = {"user_id": user_id, "is_deleted": False}
     if status in ("open", "done"):
         filters["status"] = status
+    due = args.get("due")
+    if due in ("overdue", "today", "upcoming"):
+        # Filtered in SQL, on the user's own date, so the limit can't hide an old overdue task.
+        today = datetime.now(await _user_zone(db, user_id)).date()
+        filters["due_date__lt" if due == "overdue" else "due_date" if due == "today" else "due_date__gt"] = today
     result = await crud_tasks.get_multi(
         db=db,
         limit=TASK_TOOL_LIMIT,
         schema_to_select=TaskRead,
         return_total_count=False,
-        sort_columns="created_at",
-        sort_orders="desc",
+        sort_columns="due_date" if due else "created_at",
+        sort_orders="asc" if due else "desc",
         **filters,
     )
     rows = list(result["data"])
@@ -133,11 +142,6 @@ async def _search_memory(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -
     return "\n".join(f"- {r.summary}" for r in records)
 
 
-async def _user_zone(db: AsyncSession, user_id: uuid_pkg.UUID) -> tzinfo:
-    user = await crud_users.get(db=db, id=user_id)
-    return user_zone(user["timezone"]) if user else UTC
-
-
 def _parse_dt(value: Any, default: datetime, zone: tzinfo = UTC) -> datetime:
     if not value:
         return default
@@ -162,6 +166,7 @@ async def _read_calendar(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -
     events = await calendar_list_events(access_token, start, end)
     if not events:
         return "No events in that window."
+    await log_reads(db, user_id, "calendar", [e["id"] for e in events if e.get("id")], "agent read calendar")
     return "\n".join(f"- {parse_calendar_event(e)}" for e in events)
 
 
@@ -182,6 +187,8 @@ async def _simulate_schedule(db: AsyncSession, user_id: uuid_pkg.UUID, args: dic
         return "No calendar is connected, so I can't check for conflicts — say so if you suggest a time."
     access_token = await get_valid_access_token(db, connection)
     events = await calendar_list_events(access_token, start, end)
+    if events:
+        await log_reads(db, user_id, "calendar", [e["id"] for e in events if e.get("id")], "agent checked a time slot")
     if not events:
         return f"That slot ({start.isoformat()} to {end.isoformat()}) is free — no calendar conflicts."
     conflicts = "; ".join(parse_calendar_event(e) for e in events)
@@ -209,7 +216,7 @@ def _resolve_one(rows: list[dict[str, Any]], query: str, noun: str) -> dict[str,
     didn't happen — no match, or ambiguous). The message still guides the model to ask."""
     matches = _match(rows, query)
     if not matches:
-        raise ToolActionFailed(f"No {noun} matches “{query}”.")
+        raise ToolActionFailed(f"No {noun} matches “{query}”. Use the search or list tool to get the exact title.")
     if len(matches) > 1:
         titles = ", ".join(f"“{m['title']}”" for m in matches[:5])
         raise ToolActionFailed(f"Several {noun}s match “{query}”: {titles}. Ask the user which one.")
@@ -278,6 +285,44 @@ async def _complete_task(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -
     await crud_tasks.update(db=db, object={"status": "done"}, id=task["id"])
     await _enqueue_status_sync("task", task["id"])
     return f"Marked “{task['title']}” done."
+
+
+def _task_changes(args: dict) -> dict[str, Any]:
+    changes: dict[str, Any] = {}
+    if title := str(args.get("title") or "").strip():
+        changes["title"] = title[:255]
+    if args.get("due_date"):
+        due = _parse_date(args["due_date"])
+        if due is None:
+            raise ToolActionFailed("due_date must be a date written YYYY-MM-DD.")
+        changes["due_date"] = due
+    if args.get("urgency"):
+        if args["urgency"] not in ("low", "medium", "high"):
+            raise ToolActionFailed("urgency must be low, medium or high.")
+        changes["urgency"] = args["urgency"]
+    return changes
+
+
+async def _update_task(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
+    query = (args.get("query") or "").strip()
+    changes = _task_changes(args)
+    if not query or not changes:
+        raise ToolActionFailed("Give query (part of the title) and at least one of title, due_date or urgency.")
+    task = _resolve_one(await _open_tasks(db, user_id), query, "open task")
+    # A change the user asked for is theirs: extraction must not overwrite it later.
+    await crud_tasks.update(db=db, object=changes | manual_edit_flags(changes, TASK_STICKY_FLAGS), id=task["id"])
+    return f"Updated “{changes.get('title', task['title'])}”."
+
+
+def _update_task_label(args: dict) -> str:
+    parts = []
+    if title := str(args.get("title") or "").strip():
+        parts.append(f"rename to “{title[:60]}”")
+    if due := _parse_date(args.get("due_date")):
+        parts.append(f"due {due:%a} {due.day} {due:%b %Y}")
+    if args.get("urgency"):
+        parts.append(f"urgency {args['urgency']}")
+    return f"Change the task matching “{args.get('query', '')}”: {', '.join(parts) or 'nothing'}?"
 
 
 async def _create_goal(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
@@ -461,16 +506,80 @@ async def _get_item_origin(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict)
     return "\n".join(lines)
 
 
+async def _briefing_rules(db: AsyncSession, user_id: uuid_pkg.UUID) -> list[dict[str, Any]]:
+    result = await crud_briefing_corrections.get_multi(
+        db=db, user_id=user_id, invalidated_at=None, limit=TASK_TOOL_LIMIT, sort_columns="created_at",
+        sort_orders="desc", schema_to_select=BriefingCorrectionRead, return_total_count=False,
+    )
+    return list(result["data"])  # type: ignore[arg-type]
+
+
+async def _list_briefing_rules(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
+    rules = await _briefing_rules(db, user_id)
+    return "\n".join(f"- {r['text']}" for r in rules) or "No briefing rules are saved."
+
+
+async def _match_rules(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> Prepared:
+    """The rules a removal could mean; no query means the newest ("forget that rule")."""
+    query = (args.get("query") or "").strip().lower()
+    rules = [r for r in await _briefing_rules(db, user_id) if query in r["text"].lower()]
+    matches = rules[: MATCH_LIMIT if query else 1]
+    if not matches:
+        raise ToolActionFailed("No saved briefing rule matches that. Use list_briefing_rules to see them.")
+    label = (
+        f"Forget the rule “{matches[0]['text'][:80]}”?" if len(matches) == 1 else "Which rules should I forget?"
+    )
+    return Prepared(
+        label=label,
+        ids=[str(r["id"]) for r in matches],
+        titles=[r["text"][:60] for r in matches],
+        keep_label="Keep them all",
+    )
+
+
+async def _remove_briefing_rule(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
+    wanted = set(args.get("ids") or [])
+    gone = [r for r in await _briefing_rules(db, user_id) if str(r["id"]) in wanted]
+    if not gone:
+        raise ToolActionFailed("That rule is already gone.")
+    for rule in gone:
+        await crud_briefing_corrections.update(db=db, object={"invalidated_at": datetime.now(UTC)}, id=rule["id"])
+        await log_rule_change(db, user_id, "removed", rule["id"])
+    return "Forgot: " + "; ".join(f"“{r['text']}”" for r in gone)
+
+
 READ_TOOLS: list[Tool] = [
     Tool(
         definition=ToolDefinition(
+            name="list_briefing_rules",
+            description=(
+                "List the standing rules the user gave for how morning briefings are written. Use it when they "
+                "ask what rules you follow, or before removing one. Not for tasks or goals. No parameters. "
+                "Returns one rule per line."
+            ),
+            parameters={"type": "object", "properties": {}},
+        ),
+        handler=_list_briefing_rules,
+    ),
+    Tool(
+        definition=ToolDefinition(
             name="search_tasks",
-            description="Search or list the user's tasks. Optionally filter by a title/description substring.",
+            description=(
+                "List or search the user's tasks. Use it for any question about what they have to do, and before "
+                "changing a task if unsure of its title. Not for calendar events. query is part of the title or "
+                "description; status is open (default), done or all; due keeps only overdue, today or upcoming. "
+                "Returns one task per line with status, urgency, due date and source."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Optional case-insensitive substring to match."},
                     "status": {"type": "string", "enum": ["open", "done", "all"], "description": "Default: open."},
+                    "due": {
+                        "type": "string",
+                        "enum": ["overdue", "today", "upcoming"],
+                        "description": "Only tasks whose due date is before, on or after today.",
+                    },
                 },
             },
         ),
@@ -479,7 +588,10 @@ READ_TOOLS: list[Tool] = [
     Tool(
         definition=ToolDefinition(
             name="list_goals",
-            description="List the user's open goals.",
+            description=(
+                "List the user's open goals. Use it when they ask about goals or what to focus on. Not for tasks. "
+                "No parameters. Returns one goal per line."
+            ),
             parameters={"type": "object", "properties": {}},
         ),
         handler=_list_goals,
@@ -488,8 +600,10 @@ READ_TOOLS: list[Tool] = [
         definition=ToolDefinition(
             name="get_item_origin",
             description=(
-                "Find out where one of the user's tasks or goals came from: the email, calendar event, chat or "
-                "Notion block it was created from, when, a link, and the quote that made it one."
+                "Say where one task or goal came from: the email, calendar event, chat or Notion block, when, a "
+                "link and the quote that made it one. Use it when asked 'where is this from' or 'why is this on "
+                "my list'. Not for listing items. item_type is task or goal; name is part of its title. Returns "
+                "the recorded source."
             ),
             parameters={
                 "type": "object",
@@ -505,7 +619,11 @@ READ_TOOLS: list[Tool] = [
     Tool(
         definition=ToolDefinition(
             name="search_memory",
-            description="Semantic search over remembered facts about the user (beyond the automatic context).",
+            description=(
+                "Search what is remembered about the user (people, preferences, past facts). Use it when the "
+                "remembered context you were given isn't enough. Not for tasks, goals or calendar events. query "
+                "is what to look for. Returns matching facts."
+            ),
             parameters={
                 "type": "object",
                 "properties": {"query": {"type": "string", "description": "What to look for."}},
@@ -517,7 +635,11 @@ READ_TOOLS: list[Tool] = [
     Tool(
         definition=ToolDefinition(
             name="read_calendar",
-            description="Read the user's Google Calendar events in a date/time window (defaults to the next 7 days).",
+            description=(
+                "Read the user's Google Calendar events in a window. Use it for 'what's on' questions. Not for "
+                "tasks. start and end are ISO dates or datetimes in the user's local time; the default is the "
+                "next 7 days. Returns one event per line."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
@@ -527,13 +649,15 @@ READ_TOOLS: list[Tool] = [
             },
         ),
         handler=_read_calendar,
+        outside=True,
     ),
     Tool(
         definition=ToolDefinition(
             name="simulate_schedule",
             description=(
-                "Before suggesting a specific time for something, simulate it: check whether a proposed "
-                "time slot is free or what it would clash with on the user's calendar."
+                "Check whether a time slot is free before you suggest it. Use it every time you are about to "
+                "propose a time. Not for listing events. start and end are ISO datetimes in the user's local "
+                "time; end defaults to one hour after start. Returns free, or what it would clash with."
             ),
             parameters={
                 "type": "object",
@@ -545,6 +669,7 @@ READ_TOOLS: list[Tool] = [
             },
         ),
         handler=_simulate_schedule,
+        outside=True,
     ),
 ]
 
@@ -553,7 +678,11 @@ WRITE_TOOLS: list[Tool] = [
     Tool(
         definition=ToolDefinition(
             name="create_task",
-            description="Create a new task for the user. Needs the user's confirmation.",
+            description=(
+                "Create a new task. Use it when the user asks to add something to do. Not to change a task that "
+                "exists (update_task) and not for a calendar event. title is required; due_date is YYYY-MM-DD; "
+                "urgency is low, medium or high. Asks the user to confirm; returns the created title."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
@@ -567,12 +696,42 @@ WRITE_TOOLS: list[Tool] = [
         ),
         handler=_create_task,
         writes=True,
+        always_allowed=True,
         confirm_label=lambda a: f"Create task “{(a.get('title') or '').strip()[:60] or '…'}”?",
     ),
     Tool(
         definition=ToolDefinition(
+            name="update_task",
+            description=(
+                "Change an open task's due date, urgency or title. Use it for 'move it to Friday', "
+                "'make it urgent' or a rename. Not for marking it done (complete_task) and not for calendar "
+                "events. query is part of the current title and must match exactly one; due_date is "
+                "YYYY-MM-DD. Asks the user to confirm; returns what changed, or why not."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "A substring of the task's current title."},
+                    "title": {"type": "string", "description": "The new title."},
+                    "due_date": {"type": "string", "description": "The new due date, YYYY-MM-DD."},
+                    "urgency": {"type": "string", "enum": ["low", "medium", "high"]},
+                },
+                "required": ["query"],
+            },
+        ),
+        handler=_update_task,
+        writes=True,
+        always_allowed=True,
+        confirm_label=_update_task_label,
+    ),
+    Tool(
+        definition=ToolDefinition(
             name="complete_task",
-            description="Mark one of the user's open tasks (matched by a title substring) as done.",
+            description=(
+                "Mark one open task done. Use it when the user says they did it. Never for deleting "
+                "(delete_items). query is part of the task's title and must match exactly one. Asks the user to "
+                "confirm; returns what was marked done, or why not."
+            ),
             parameters={
                 "type": "object",
                 "properties": {"query": {"type": "string", "description": "A substring of the task's title."}},
@@ -581,12 +740,16 @@ WRITE_TOOLS: list[Tool] = [
         ),
         handler=_complete_task,
         writes=True,
+        always_allowed=True,
         confirm_label=lambda a: f"Mark the task matching “{a.get('query', '')}” done?",
     ),
     Tool(
         definition=ToolDefinition(
             name="create_goal",
-            description="Create a new goal for the user. Needs the user's confirmation.",
+            description=(
+                "Create a new goal: a lasting aim, not a single action (that is a task). title is required; "
+                "horizon is short_term or long_term. Asks the user to confirm; returns the created title."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
@@ -599,12 +762,17 @@ WRITE_TOOLS: list[Tool] = [
         ),
         handler=_create_goal,
         writes=True,
+        always_allowed=True,
         confirm_label=lambda a: f"Create goal “{(a.get('title') or '').strip()[:60] or '…'}”?",
     ),
     Tool(
         definition=ToolDefinition(
             name="update_goal_status",
-            description="Change a goal's status (open, paused, done, dropped), matched by a title substring.",
+            description=(
+                "Set a goal to open, paused, done or dropped. Use it when the user pauses, finishes or gives up a "
+                "goal. Never for deleting (delete_items). query is part of the goal's title and must match "
+                "exactly one. Asks the user to confirm; returns the new status, or why not."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
@@ -616,12 +784,17 @@ WRITE_TOOLS: list[Tool] = [
         ),
         handler=_update_goal_status,
         writes=True,
+        always_allowed=True,
         confirm_label=lambda a: f"Set the goal matching “{a.get('query', '')}” to {a.get('status', '?')}?",
     ),
     Tool(
         definition=ToolDefinition(
             name="link_task_to_goal",
-            description="Link one of the user's open tasks to one of their goals (both matched by a title substring).",
+            description=(
+                "Attach an open task to a goal. Use it when the user says a task counts towards a goal. Not for "
+                "Notion blocks. task_query and goal_query are parts of the titles and must each match exactly "
+                "one. Asks the user to confirm; returns what was linked."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
@@ -633,14 +806,17 @@ WRITE_TOOLS: list[Tool] = [
         ),
         handler=_link_task_to_goal,
         writes=True,
+        always_allowed=True,
         confirm_label=lambda a: f"Link task “{a.get('task_query', '')}” to goal “{a.get('goal_query', '')}”?",
     ),
     Tool(
         definition=ToolDefinition(
             name="delete_items",
             description=(
-                "Delete the user's tasks or goals whose title contains the query. The app shows the matches "
-                "and asks the user which to delete, so call it straight away instead of asking yourself."
+                "Delete tasks or goals whose title contains the query. Use it for delete or remove requests; call "
+                "it straight away, because the app shows the matches and asks which to delete. Not for calendar "
+                "events or for marking things done. item_type is task or goal; query is part of the title. "
+                "Returns what was deleted."
             ),
             parameters=_change_parameters("A word or substring of the title, e.g. 'gym'."),
         ),
@@ -650,10 +826,30 @@ WRITE_TOOLS: list[Tool] = [
     ),
     Tool(
         definition=ToolDefinition(
+            name="remove_briefing_rule",
+            description=(
+                "Forget a standing briefing rule ('forget that rule', 'show standups again'). Not for tasks or "
+                "goals. query is a word from the rule, or empty for the newest. The app asks the user to confirm; "
+                "returns the rule forgotten."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "A word from the rule; empty for the newest one."}
+                },
+            },
+        ),
+        handler=_remove_briefing_rule,
+        writes=True,
+        prepare=_match_rules,
+    ),
+    Tool(
+        definition=ToolDefinition(
             name="restore_item",
             description=(
-                "Bring back a deleted task or goal ('bring it back', 'undo that delete'). The app asks the "
-                "user to confirm."
+                "Bring back a deleted task or goal, or a calendar task closed because its day passed ('bring it "
+                "back', 'undo that delete'). item_type is task or goal; query is part of the title, or empty for "
+                "the most recently deleted. The app asks the user to confirm; returns what was restored."
             ),
             parameters=_change_parameters("Part of the deleted title, or empty for the most recently deleted."),
         ),
@@ -677,10 +873,10 @@ ASK_USER_TOOL = Tool(
     definition=ToolDefinition(
         name="ask_user",
         description=(
-            "Ask the user a structured question mid-task and wait for their answer. Use it when you need "
-            "a decision or a missing detail only the user can give. Provide `question`, a few short `options` "
-            "(up to 3 when multiselect is false, up to 9 when true), and `multiselect` (true to let them pick "
-            "several). The user can also type their own answer. The tool returns what they chose."
+            "Ask the user a question in the middle of a task and wait. Use it only for a decision or detail "
+            "that only they have. Not to confirm a change: the app already asks. question is the text; "
+            "options are up to 3 short labels, or up to 9 when multiselect is true; the user may type their "
+            "own. Returns what they chose."
         ),
         parameters={
             "type": "object",
@@ -699,4 +895,4 @@ ASK_USER_TOOL = Tool(
 
 # What the chat agent is given: read tools run inline, write tools suspend for confirmation,
 # ask_user suspends to collect the user's answer.
-AGENT_TOOLS: list[Tool] = READ_TOOLS + WRITE_TOOLS + [ASK_USER_TOOL]
+AGENT_TOOLS: list[Tool] = READ_TOOLS + WRITE_TOOLS + CALENDAR_TOOLS + MAIL_TOOLS + [ASK_USER_TOOL]

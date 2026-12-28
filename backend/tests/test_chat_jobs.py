@@ -48,6 +48,7 @@ def _env(reply, *, interrupt_row=None, created_row=None, user=_SENTINEL):
         crud_messages=ns.crud_messages,
         generate_chat_reply=ns.generate,
         publish_message=ns.publish,
+        answer_typed=AsyncMock(return_value=False),
     )
     return cm, ns
 
@@ -58,7 +59,7 @@ class TestRunChatReply:
         row = {"seq": 10, "id": uuid7(), "content": "Here you go."}
         cm, ns = _env(ConversationReply(text="Here you go."), created_row=row)
         with cm:
-            await jobs.run_chat_reply({}, str(uuid4()), str(uuid4()))
+            await jobs.run_chat_reply({"redis": AsyncMock()}, str(uuid4()), str(uuid4()))
         stored = ns.crud_messages.create.call_args.kwargs["object"]
         assert stored.role == "assistant" and stored.channel == "in_app" and stored.type == "text"
         assert stored.content == "Here you go."
@@ -70,7 +71,7 @@ class TestRunChatReply:
         interrupt = {"seq": 11, "id": uuid7(), "type": "interrupt", "content": "Which one?"}
         cm, ns = _env(ConversationReply(text="Which one?", interrupt=True), interrupt_row=interrupt)
         with cm:
-            await jobs.run_chat_reply({}, str(uuid4()), str(uuid4()))
+            await jobs.run_chat_reply({"redis": AsyncMock()}, str(uuid4()), str(uuid4()))
         ns.crud_messages.create.assert_not_awaited()  # generate_chat_reply already stored it
         ns.publish.assert_awaited_once()
         assert ns.publish.call_args.args[2] is interrupt
@@ -80,7 +81,7 @@ class TestRunChatReply:
         cm, ns = _env(None)
         ns.generate.side_effect = BudgetExceededError()
         with cm:
-            await jobs.run_chat_reply({}, str(uuid4()), str(uuid4()))
+            await jobs.run_chat_reply({"redis": AsyncMock()}, str(uuid4()), str(uuid4()))
         assert ns.crud_messages.create.call_args.kwargs["object"].content == jobs.DAILY_LIMIT_REPLY
 
     @pytest.mark.asyncio
@@ -89,7 +90,7 @@ class TestRunChatReply:
         cm, ns = _env(None)
         ns.generate.side_effect = RuntimeError("openrouter API error: 429")
         with cm:
-            await jobs.run_chat_reply({}, str(uuid4()), str(uuid4()))
+            await jobs.run_chat_reply({"redis": AsyncMock()}, str(uuid4()), str(uuid4()))
         stored = ns.crud_messages.create.call_args.kwargs["object"]
         assert stored.content == jobs.FAILED_REPLY and stored.role == "assistant"
         ns.publish.assert_awaited_once()
@@ -98,6 +99,6 @@ class TestRunChatReply:
     async def test_unknown_user_drops(self):
         cm, ns = _env(ConversationReply(text="x"), user=None)
         with cm:
-            await jobs.run_chat_reply({}, str(uuid4()), str(uuid4()))
+            await jobs.run_chat_reply({"redis": AsyncMock()}, str(uuid4()), str(uuid4()))
         ns.generate.assert_not_awaited()
         ns.publish.assert_not_awaited()

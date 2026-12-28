@@ -14,6 +14,7 @@ from ...crud.crud_ai_access_audits import crud_ai_access_audits
 from ...crud.crud_ai_decision_logs import crud_ai_decision_logs
 from ...crud.crud_integration_connections import crud_integration_connections
 from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
+from ...crud.crud_users import crud_users
 from ...models.integration_connection import IntegrationConnection
 from ...models.user import User
 from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
@@ -504,8 +505,10 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
             suggested_goals: list[dict[str, Any]] = []
             if summaries:
                 open_goals = await load_open_goals(db, user_uuid)
+                user = await crud_users.get(db=db, id=user_uuid)
+                own_name = f"{user.get('first_name') or ''} {user.get('last_name') or ''}".strip() if user else None
                 suggestions, cluster_calls, cluster_count = await synthesize_onboarding_goals(
-                    user_uuid, summaries, open_goals
+                    user_uuid, summaries, open_goals, own_name
                 )
                 # Confident email goals were already auto-created above (through the extraction
                 # pipeline). Classify each candidate against existing goals: a near-dup of an open

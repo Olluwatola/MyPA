@@ -26,7 +26,7 @@ from ..feed.resolution import resolve_message
 from ..integrations.jobs import _retry_delay_seconds
 from ..llm.agent import AgentResult, AgentSuspended, resume_agent
 from ..llm.agent_tools import AGENT_TOOLS, mark_handled
-from ..llm.approvals import answer_confirmation
+from ..llm.approvals import answer_confirmation, answer_typed
 from ..llm.chat import (
     AGENT_CONFIRM_PREFIX,
     ASK_CALLBACK_PREFIX,
@@ -147,6 +147,11 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                     _defer_by=settings.CHAT_EXTRACTION_IDLE_SECONDS,
                 )
 
+            if await answer_typed(
+                db, user_uuid, conversation_id, text, channel="telegram", queue=ctx["redis"], chat_id=chat_id
+            ):
+                return  # the resumed run sends the reply
+
             try:
                 reply = await generate_chat_reply(db, user_uuid, conversation_id)
             except BudgetExceededError:
@@ -159,7 +164,7 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                 # A typed answer to today's briefing (decided 2026-10-07). The reply itself is
                 # the follow-up; a failed save must never stop the reply going out.
                 try:
-                    await apply_typed_pick(
+                    rule = await apply_typed_pick(
                         db,
                         user,
                         reply.briefing,
@@ -167,6 +172,8 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                         user_text=text,
                         channel="telegram",
                     )
+                    if rule:
+                        reply_text += f"\n\nSaved for future briefings: “{rule}” Say “forget that rule” to drop it."
                 except Exception:
                     logger.exception(f"Saving a typed briefing pick failed for user {user_id}; replying anyway.")
                     await db.rollback()

@@ -24,8 +24,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...models.goal import Goal
 from ...schemas.goal import SuggestedGoal
-from ..items.dedup import fill_blanks, find_best_match, goal_dedup_spec, is_open_match, load_dedup_pool
-from ..llm.embedding_model import embed_texts
+from ..items.dedup import (
+    fill_blanks,
+    find_duplicates,
+    goal_dedup_spec,
+    is_open_match,
+    load_dedup_pool,
+    record_judged,
+)
 
 
 async def _match_suggestions(
@@ -39,13 +45,10 @@ async def _match_suggestions(
     if not pool:
         return [(suggestion, None) for suggestion in suggestions]
 
-    embeddings = await embed_texts([s.title for s in suggestions] + [goal["title"] for goal in pool])
-    suggestion_embeddings, pool_embeddings = embeddings[: len(suggestions)], embeddings[len(suggestions) :]
-    paired: list[tuple[SuggestedGoal, dict[str, Any] | None]] = []
-    for suggestion, embedding in zip(suggestions, suggestion_embeddings, strict=True):
-        match = find_best_match(embedding, pool, pool_embeddings, spec.similarity_threshold)
-        paired.append((suggestion, match[0] if match else None))
-    return paired
+    new = [{"title": s.title} for s in suggestions]
+    _, matches, shown = await find_duplicates(user_id, spec, new, pool, within_new=False)
+    await record_judged(db, spec, user_id, shown)
+    return list(zip(suggestions, matches, strict=True))
 
 
 async def _load_open_goal(db: AsyncSession, user_id: uuid_pkg.UUID, goal_id: uuid_pkg.UUID) -> dict[str, Any] | None:

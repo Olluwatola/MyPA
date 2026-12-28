@@ -87,14 +87,16 @@ async def apply_typed_pick(
     *,
     user_text: str,
     channel: MessageChannel,
-) -> PickOutcome:
+) -> str | None:
     """A typed reply the chat step recognised as a pick: saved in the user's own words. The chat
     reply is the follow-up — the caller already stored it as the conversation's next assistant
     message (one unified store now), so there is no separate follow-up copy to write. The future
     in-app send-message endpoint calls exactly this after its own `generate_conversation_reply`.
 
     Known edge: if a tap won the race (`already_answered`), the reply may refer to a different
-    choice than the one stored. Rare and harmless; logged."""
+    choice than the one stored. Rare and harmless; logged.
+
+    Returns the standing rule this reply saved, if any, so the caller can name it."""
     outcome = await record_briefing_pick(
         db,
         user,
@@ -106,11 +108,10 @@ async def apply_typed_pick(
     )
     if outcome != "accepted":
         logger.info(f"Typed briefing pick for user {user['id']} not saved: {outcome}.")
-    else:
-        # The typed reply may also carry a standing correction ("stop surfacing X", "deadlines
-        # first") — capture it so the next briefing follows it (§2b). Best-effort.
-        await capture_briefing_correction(db, user["id"], user_text)
-    return outcome
+        return None
+    # The typed reply may also carry a standing correction ("stop surfacing X", "deadlines
+    # first") — capture it so the next briefing follows it (§2b). Best-effort.
+    return await capture_briefing_correction(db, user["id"], user_text)
 
 
 async def save_follow_up(db: AsyncSession, briefing: Mapping[str, Any], text: str) -> None:

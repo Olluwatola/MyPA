@@ -15,6 +15,7 @@ from ...crud.crud_messages import crud_messages
 from ...crud.crud_users import crud_users
 from ...schemas.message import MessageCreateInternal, MessageRead
 from ..db.database import local_session
+from ..llm.approvals import answer_typed
 from ..llm.chat import generate_chat_reply
 from ..llm.conversation import ConversationReply
 from ..llm.service import BudgetExceededError
@@ -72,6 +73,15 @@ async def run_chat_reply(ctx: dict[str, Any], user_id: str, conversation_id: str
                 return
             step += 1
             await publish_agent_step(cache.client, user_uuid, conversation_uuid, tool_name, step)
+
+        latest: Any = await crud_messages.get_multi(
+            db=db, user_id=user_uuid, conversation_id=conversation_uuid, role="user", type="text",
+            sort_columns="seq", sort_orders="desc", limit=1, schema_to_select=MessageRead, return_total_count=False,
+        )
+        if latest["data"] and await answer_typed(
+            db, user_uuid, conversation_uuid, latest["data"][0]["content"], channel="in_app", queue=ctx["redis"]
+        ):
+            return  # the resumed run sends the reply
 
         try:
             reply = await generate_chat_reply(db, user_uuid, conversation_uuid, on_step=on_step)

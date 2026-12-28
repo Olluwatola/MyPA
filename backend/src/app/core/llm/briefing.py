@@ -235,10 +235,12 @@ class _BriefingCorrectionClassification(BaseModel):
 
 
 _CORRECTION_CLASSIFY_PROMPT = (
-    "The user replied to their morning briefing. Decide if the reply contains a STANDING correction to how "
-    "future briefings should be written — e.g. 'lead with deadlines', 'stop surfacing standups', 'keep it "
-    "shorter' — as opposed to just picking a direction or stating today's plan. If it does, set is_correction "
-    "true and put the correction as one short imperative instruction; otherwise set is_correction false."
+    "The user replied to their morning briefing. Decide if the reply contains a STANDING instruction about how "
+    "every future briefing should be written. It counts only if it is clearly meant to last: it says so ('from "
+    "now on', 'always', 'never', 'every day') or tells you to stop or start doing something in briefings ('stop "
+    "showing standups'). It does NOT count if it is a mood or energy level ('I'm tired, keep it light'), applies "
+    "to today or this morning only, picks an option, or states today's plan. When in doubt it does not count. If "
+    "it counts, set is_correction true and put it as one short imperative instruction; otherwise false."
 )
 
 _CORRECTION_RESPONSE_FORMAT = LlmProviderResponseFormat(

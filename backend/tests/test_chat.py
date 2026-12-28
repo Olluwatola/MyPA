@@ -2,6 +2,7 @@
 reply and complex turns to the agent, a briefing awaiting a pick still runs intake (with a
 pick hint), and the agent branch assembles context + runs the ReAct loop with the read tools."""
 
+from datetime import time
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -20,8 +21,11 @@ AWAITING = {"resolved_at": None, "options": [{"id": "1"}]}
 RESOLVED = {"resolved_at": "2026-11-28", "options": [{"id": "1"}]}
 
 
-USER = {"first_name": "Tola", "timezone": "UTC"}
-TURN = {"content": "add milk", "channel": "in_app"}
+USER = {
+    "first_name": "Tola", "timezone": "UTC", "awake_start": time(7), "awake_end": time(22), "work_start": time(9),
+    "work_end": time(17), "work_days": [0, 1, 2, 3, 4],
+}
+TURN = {"id": "m0", "content": "add milk", "channel": "in_app"}
 
 
 class TestClassifyIntake:
@@ -73,12 +77,16 @@ class TestPlanSteps:
         assert run.call_args.kwargs["tier"] == "high"
 
 
+HELLO_TURN = {"id": "m1", "content": "hello", "channel": "in_app"}
+
+
 class TestGenerateChatReplyRouting:
     def _patches(self, *, briefing, route):
         return (
-            patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"first_name": "Tola", "timezone": "UTC"})),
+            patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value=USER)),
             patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=briefing)),
-            patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value={"content": "hello", "channel": "in_app"})),
+            patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value=HELLO_TURN)),
+            patch(f"{MODULE}._intake_history", new=AsyncMock(return_value=([], False))),
             patch(f"{MODULE}.classify_intake", new=AsyncMock(return_value=route)),
             patch(f"{MODULE}.generate_conversation_reply", new=AsyncMock(return_value=ConversationReply(text="oneshot"))),  # noqa: E501
             patch(f"{MODULE}._run_agent_reply", new=AsyncMock(return_value=AgentResult(text="agent answer", steps=1))),
@@ -89,7 +97,7 @@ class TestGenerateChatReplyRouting:
     @pytest.mark.asyncio
     async def test_awaiting_pick_still_runs_intake_with_the_hint(self, mock_db):
         p = self._patches(briefing=AWAITING, route="simple")
-        with p[0], p[1], p[2], p[3] as classify, p[4] as oneshot, p[5] as agent, p[6] as record, p[7]:
+        with p[0], p[1], p[2], p[4] as classify, p[5] as oneshot, p[6] as agent, p[7] as record, p[8], p[3]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "oneshot"  # a plain pick goes to the one-shot path, which resolves it
@@ -102,7 +110,7 @@ class TestGenerateChatReplyRouting:
     @pytest.mark.asyncio
     async def test_a_non_pick_during_an_awaiting_briefing_reaches_the_agent(self, mock_db):
         p = self._patches(briefing=AWAITING, route="agent")
-        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent, p[6] as record, p[7]:
+        with p[0], p[1], p[2], p[4], p[5] as oneshot, p[6] as agent, p[7] as record, p[8], p[3]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "agent answer"
@@ -113,7 +121,7 @@ class TestGenerateChatReplyRouting:
     @pytest.mark.asyncio
     async def test_simple_route_uses_the_one_shot_path(self, mock_db):
         p = self._patches(briefing=None, route="simple")
-        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent, p[6], p[7]:
+        with p[0], p[1], p[2], p[4], p[5] as oneshot, p[6] as agent, p[7], p[8], p[3]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "oneshot"
@@ -123,7 +131,7 @@ class TestGenerateChatReplyRouting:
     @pytest.mark.asyncio
     async def test_agent_route_runs_the_agent_and_passes_briefing_through(self, mock_db):
         p = self._patches(briefing=RESOLVED, route="agent")
-        with p[0], p[1], p[2], p[3], p[4] as oneshot, p[5] as agent, p[6] as record, p[7]:
+        with p[0], p[1], p[2], p[4], p[5] as oneshot, p[6] as agent, p[7] as record, p[8], p[3]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "agent answer"
@@ -137,7 +145,7 @@ class TestGenerateChatReplyRouting:
     @pytest.mark.asyncio
     async def test_plan_route_runs_the_agent_with_planning_on(self, mock_db):
         p = self._patches(briefing=None, route="plan")
-        with p[0], p[1], p[2], p[3], p[4], p[5] as agent, p[6], p[7]:
+        with p[0], p[1], p[2], p[4], p[5], p[6] as agent, p[7], p[8], p[3]:
             result = await generate_chat_reply(mock_db, uuid4(), uuid4())
 
         assert result.text == "agent answer"
@@ -153,9 +161,10 @@ class TestGenerateChatReplySuspension:
         run_id = uuid4()
         with (
             patch(f"{MODULE}.crud_conversations.get", new=AsyncMock(return_value={"kind": "user_started"})),
-            patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value={"first_name": "Tola", "timezone": "UTC"})),
+            patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value=USER)),
             patch(f"{MODULE}.load_todays_briefing", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value=TURN)),
+            patch(f"{MODULE}._intake_history", new=AsyncMock(return_value=([], False))),
             patch(f"{MODULE}.classify_intake", new=AsyncMock(return_value="agent")),
             patch(f"{MODULE}._run_agent_reply", new=AsyncMock(return_value=suspended)),
             patch(f"{MODULE}.crud_agent_runs.create", new=AsyncMock(return_value={"id": run_id})) as create,

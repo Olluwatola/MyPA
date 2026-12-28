@@ -234,3 +234,19 @@ def _html_to_text(html: str) -> str:
 def _decode_body(data: str) -> str:
     padded = data + "=" * (-len(data) % 4)
     return base64.urlsafe_b64decode(padded).decode("utf-8", errors="replace")
+
+
+async def gmail_search(access_token: str, query: str, limit: int) -> list[str]:
+    """Ids of the newest messages matching a Gmail search."""
+    response = await _get(access_token, "/messages", params={"q": query, "maxResults": limit})
+    response.raise_for_status()
+    return [m["id"] for m in response.json().get("messages", [])]
+
+
+async def gmail_create_draft(access_token: str, raw: str, thread_id: str | None) -> str:
+    """Saves a draft and returns its id. Nothing in MyPA sends mail: there is deliberately no send call."""
+    message: dict[str, Any] = {"raw": raw} | ({"threadId": thread_id} if thread_id else {})
+    response = await _post(access_token, "/drafts", json={"message": message})
+    response.raise_for_status()
+    draft_id: str = response.json()["id"]
+    return draft_id

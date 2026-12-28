@@ -21,7 +21,8 @@ def _tool(handler) -> Tool:
 def _write_tool(handler, name: str = "create_task") -> Tool:
     definition = ToolDefinition(name=name, description="d", parameters={"type": "object", "properties": {}})
     return Tool(
-        definition=definition, handler=handler, writes=True, confirm_label=lambda a: f"Create {a.get('title')}?"
+        definition=definition, handler=handler, writes=True, always_allowed=True,
+        confirm_label=lambda a: f"Create {a.get('title')}?",
     )
 
 

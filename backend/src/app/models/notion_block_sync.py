@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -37,3 +37,5 @@ class NotionBlockSync(Base, UUIDMixin, TimestampMixin):
     clarification_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )
+    # A question waiting its turn (1.20): set until it is posted, then `clarification_requested_at` is.
+    clarification_summary: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)

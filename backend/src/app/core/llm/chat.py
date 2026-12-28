@@ -10,7 +10,8 @@ hint that a plain pick is 'simple' — the one-shot path owns the typed-pick det
 """
 
 import uuid as uuid_pkg
-from datetime import UTC, datetime
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -29,9 +30,10 @@ from ...schemas.item_origin import ItemOrigin
 from ...schemas.message import FeedOption, InterruptPayload, MessageChannel, MessageCreateInternal, MessageRead
 from ...schemas.tool_grant import ToolGrantRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
-from ..briefing.schedule import today_line
+from ..briefing.schedule import today_line, user_zone
 from ..config import settings
 from ..goals.context import format_goals_for_chat, load_open_goals
+from ..hours import hours_line
 from ..notion.clarification import get_oldest_pending_clarification
 from . import service
 from .agent import DEFAULT_MAX_STEPS, AgentResult, AgentSuspended, StepCallback, run_agent
@@ -49,7 +51,7 @@ ASK_CALLBACK_PREFIX = "agi:"  # agent interrupt (ask_user) Telegram callbacks (F
 # The chat-agent's prompt + procedure version (plan §4 / D-11): bump when the agent system
 # prompt, the intake/plan/verify procedure, or the tool catalogue changes meaningfully, so every
 # agent run in `ai_decision_log` traces to the exact behaviour that produced it.
-AGENT_PROMPT_VERSION = "chat-agent@4"
+AGENT_PROMPT_VERSION = "chat-agent@5"
 
 AGENT_SYSTEM_PROMPT = (
     "You are MyPA, a helpful personal assistant chatting with the user over a messaging channel. "
@@ -60,11 +62,17 @@ AGENT_SYSTEM_PROMPT = (
     "you did not get confirmation for. "
     "When choices conflict, prioritise in this order: the user's safety and their explicit permissions first, "
     "then the task they actually asked for, then the quality of the result, then speed and cost. "
+    "When the user asks for a change (a task, goal, event or draft), call the tool straight away with what you "
+    "have: the app shows it to them and asks them to confirm, so never ask in text first. "
+    "Leave optional details out rather than asking for them. "
     "Before you suggest a specific time, or a change to the user's schedule or priorities, simulate it first — "
     "check for calendar conflicts with simulate_schedule and weigh it against their goals — and offer the "
     "lowest-risk option, noting the trade-off. "
     "To delete a task or goal use delete_items, and restore_item to bring one back. Never use complete_task "
     "or update_goal_status when asked to delete. "
+    "When asked about their tasks or goals, answer with the list first, then offer help. "
+    "You cannot send email or messages, set reminders, or contact anyone for the user: say so plainly and "
+    "offer what you can do instead, such as saving a Gmail draft for them to send. "
     "Keep replies conversational and concise, and weigh the user's open goals when they ask what to focus on."
 )
 
@@ -72,9 +80,12 @@ INTAKE_SYSTEM_PROMPT = (
     "Classify how to handle the user's latest message. "
     "'simple' — casual chat, greetings, or questions needing none of the user's data. "
     "'agent' — needs a single look-up or a single change to the user's tasks, goals, calendar, or memory "
-    "(including deleting one or bringing it back, however briefly it is said). "
+    "(including deleting one or bringing it back, however briefly it is said), or to see or forget a briefing rule. "
     "'plan' — a multi-step request, or one whose steps depend on each other (do X then Y, reorganise several "
     "things, plan the day across tasks and the calendar). "
+    "Read the latest message in the light of the recent conversation: an answer to something the assistant just "
+    "asked, or a chase for something it said it would do ('yes', 'the second one', 'i am waiting'), is 'agent'. "
+    "A greeting or thanks stays 'simple'. "
     "If unsure between agent and plan, choose 'plan'; if unsure whether any of the user's data is needed, "
     "choose 'agent'."
 )
@@ -113,8 +124,18 @@ INTAKE_RESPONSE_FORMAT = LlmProviderResponseFormat(name="intake_route", schema_=
 PLAN_RESPONSE_FORMAT = LlmProviderResponseFormat(name="agent_plan", schema_=AgentPlan.model_json_schema())
 
 
+INTAKE_WAITING_HINT = "The assistant is waiting for the user's approval or answer to its last question."
+INTAKE_HISTORY_LIMIT = 6
+INTAKE_HISTORY_CHARS = 300
+
+
 async def classify_intake(
-    latest_user_text: str, user_id: uuid_pkg.UUID, *, briefing_waiting: bool = False
+    latest_user_text: str,
+    user_id: uuid_pkg.UUID,
+    *,
+    briefing_waiting: bool = False,
+    history: list[LlmMessage] | None = None,
+    waiting: bool = False,
 ) -> IntakeKind:
     """One cheap low-tier structured call. Unsure maps to 'agent'/'plan' (the model is told so, and
     a validation failure after retries would propagate — the same hard-fail contract as the rest of
@@ -126,6 +147,14 @@ async def classify_intake(
         messages=[
             LlmMessage(role="system", content=INTAKE_SYSTEM_PROMPT),
             *([LlmMessage(role="system", content=INTAKE_BRIEFING_HINT)] if briefing_waiting else []),
+            *([LlmMessage(role="system", content=INTAKE_WAITING_HINT)] if waiting else []),
+            *(
+                [LlmMessage(role="system", content="Recent conversation:\n" + "\n".join(
+                    f"{m.role}: {(m.content or '')[:INTAKE_HISTORY_CHARS]}" for m in history[-INTAKE_HISTORY_LIMIT:]
+                ))]
+                if history
+                else []
+            ),
             LlmMessage(role="user", content=latest_user_text),
         ],
         response_format=INTAKE_RESPONSE_FORMAT,
@@ -183,7 +212,12 @@ async def generate_chat_reply(
     latest = turn["content"] if turn else None
     # shortcut: a message that both picks and asks for something routes to the agent, so the pick isn't
     # recorded (the briefing card's buttons still work); split the turn if that proves common.
-    route = "simple" if latest is None else await classify_intake(latest, user_id, briefing_waiting=awaiting_pick)
+    route: IntakeKind = "simple"
+    if turn and latest is not None:
+        history, waiting = await _intake_history(db, user_id, conversation_id, turn["id"])
+        route = await classify_intake(
+            latest, user_id, briefing_waiting=awaiting_pick, history=history, waiting=waiting
+        )
     if route == "simple":
         reply = await generate_conversation_reply(db, user_id, conversation_id)
         await record_agent_decision(db, user_id, conversation_id, AgentResult(text=reply.text, steps=0), route="simple")
@@ -199,6 +233,29 @@ async def generate_chat_reply(
     return await _finish_agent_outcome(
         db, user_id, conversation_id, outcome, briefing=briefing, route=route, channel=channel
     )
+
+
+async def _intake_history(
+    db: AsyncSession, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID, turn_id: uuid_pkg.UUID
+) -> tuple[list[LlmMessage], bool]:
+    """The few messages before this turn (oldest first), and whether the last of the assistant's is
+    still an unanswered question."""
+    result = await crud_messages.get_multi(
+        db=db,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        type__in=["text", "task_confirmation", "interrupt"],
+        sort_columns="seq",
+        sort_orders="desc",
+        limit=INTAKE_HISTORY_LIMIT + 1,
+        schema_to_select=MessageRead,
+        return_total_count=False,
+    )
+    rows: list[dict[str, Any]] = [r for r in result["data"] if r["id"] != turn_id]  # type: ignore[union-attr,index]
+    rows = rows[:INTAKE_HISTORY_LIMIT]
+    last = next((r for r in rows if r["role"] == "assistant"), None)
+    waiting = bool(last and last["type"] != "text" and not last["resolved_at"])
+    return [LlmMessage(role=r["role"], content=r["content"]) for r in reversed(rows)], waiting
 
 
 async def _finish_agent_outcome(
@@ -338,6 +395,8 @@ async def record_approval(
     run_id: uuid_pkg.UUID,
     tool_name: str,
     approval: str,
+    *,
+    typed: bool = False,
 ) -> None:
     """Decision log: a write was asked about (awaiting) or answered (approved, refused, always,
     expired). Ids and outcomes only."""
@@ -349,7 +408,10 @@ async def record_approval(
             prompt_version=AGENT_PROMPT_VERSION,
             steps=0,
             verified=False,
-            tools=[{"tool": tool_name, "run_id": str(run_id), "approval": approval}],
+            tools=[
+                {"tool": tool_name, "run_id": str(run_id), "approval": approval}
+                | ({"typed": True} if typed else {})
+            ],
         ),
     )
 
@@ -406,7 +468,14 @@ def confirm_keyboard(run_id: uuid_pkg.UUID, *, allow_always: bool = True) -> dic
 
 async def today_message(db: AsyncSession, user_id: uuid_pkg.UUID) -> str | None:
     user = await crud_users.get(db=db, id=user_id)
-    return today_line(user, datetime.now(UTC)) if user else None
+    return agent_date_line(user, datetime.now(UTC)) if user else None
+
+
+def agent_date_line(user: Mapping[str, Any], now: datetime) -> str:
+    """Today, the coming weekdays spelled out (the small model miscounts "Friday") and the user's hours."""
+    today = now.astimezone(user_zone(user["timezone"]))
+    days = ", ".join(f"{day:%A} {day.date().isoformat()}" for day in (today + timedelta(days=n) for n in range(1, 8)))
+    return f"{today_line(user, now)} The coming days: {days}. {hours_line(user)}"
 
 
 async def bind_turn_origin(
@@ -517,7 +586,7 @@ async def _run_agent_reply(
 
     messages = [LlmMessage(role="system", content=AGENT_SYSTEM_PROMPT)]
     if user:
-        messages.append(LlmMessage(role="system", content=today_line(user, datetime.now(UTC))))
+        messages.append(LlmMessage(role="system", content=agent_date_line(user, datetime.now(UTC))))
     preamble = format_preamble(user, await load_preferences(db, user_id))
     if preamble:
         messages.append(LlmMessage(role="system", content=preamble))

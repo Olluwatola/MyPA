@@ -18,7 +18,17 @@ from ..dependencies import get_current_user
 
 router = APIRouter(prefix="/briefing", tags=["briefing"])
 
-SETTINGS_FIELDS = ("briefing_enabled", "briefing_time", "timezone", "briefing_telegram_enabled")
+SETTINGS_FIELDS = (
+    "briefing_enabled",
+    "briefing_time",
+    "timezone",
+    "briefing_telegram_enabled",
+    "awake_start",
+    "awake_end",
+    "work_start",
+    "work_end",
+    "work_days",
+)
 
 
 def _settings(user: dict[str, Any]) -> dict[str, Any]:

@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 LlmCallType = Literal[
     "extraction",
     "memory_judge",
+    "duplicate_judge",
     "conversation",
     "briefing",
     "briefing_follow_up",

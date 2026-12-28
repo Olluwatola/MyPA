@@ -9,6 +9,7 @@ from typing import Any
 
 from arq import Retry
 from sqlalchemy import or_, select, true
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...crud.crud_notion_connection import crud_notion_connection
 from ...crud.crud_notion_shared_page import crud_notion_shared_page
@@ -23,13 +24,24 @@ from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
 from ..llm.service import BudgetExceededError
 from ..logger import logging
-from .audit import record_notion_page_access
+from .audit import record_notion_classification_decision, record_notion_page_access
 from .client import fetch_all_blocks_recursive, search_accessible_pages
 from .edit_gate import masked_page_context, process_changed_block
 from .initial_extraction import run_initial_extraction
 from .resolution import resolve_user_for_page
 
 logger = logging.getLogger(__name__)
+
+
+async def _log_failed_block(db: AsyncSession, user_id: uuid_pkg.UUID, block_id: str) -> None:
+    """A block that failed is retried by the next check; this records that it happened."""
+    try:
+        await record_notion_classification_decision(
+            db, user_id, mode="anchored", block_id=block_id, outcome="failed", items_created=0
+        )
+    except Exception:
+        logger.exception(f"Could not log the failed Notion block {block_id}.")
+        await db.rollback()
 
 
 async def run_notion_initial_extraction(ctx: dict[str, Any], page_id: str) -> None:
@@ -78,6 +90,7 @@ async def process_notion_content_updated(ctx: dict[str, Any], page_id: str, upda
                 except Exception:
                     logger.exception(f"Failed to process changed Notion block {block_id} on page {page_id}")
                     await db.rollback()
+                    await _log_failed_block(db, user_id, block_id)
         except BudgetExceededError:
             logger.info(f"Daily cap reached; the rest of Notion page {page_id} waits for a later check.")
 
@@ -188,6 +201,7 @@ async def reconcile_notion_connection(db: Any, redis: Any, connection: dict[str,
                     except Exception:
                         logger.exception(f"Reconciliation: failed to process block {block.id} on page {page_id}")
                         await db.rollback()
+                        await _log_failed_block(db, user_id, block.id)
             except BudgetExceededError:
                 raise
             except Exception:

@@ -62,7 +62,7 @@ export function MessageItem({
     case "interrupt":
       return <AssistantWithPills message={message} timeZone={timeZone} live={live} multiselect={isMultiselect(message)} freeText />;
     case "task_confirmation":
-      // Buttons only: typed text never approves a change.
+      // Buttons here; a clear typed yes or no is matched on the server.
       return <AssistantWithPills message={message} timeZone={timeZone} live={live} multiselect={isMultiselect(message)} />;
     case "scouring_suggestion":
       return (

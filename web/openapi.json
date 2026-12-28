@@ -2939,6 +2939,33 @@
             "type": "boolean",
             "title": "Briefing Telegram Enabled"
           },
+          "awake_start": {
+            "type": "string",
+            "format": "time",
+            "title": "Awake Start"
+          },
+          "awake_end": {
+            "type": "string",
+            "format": "time",
+            "title": "Awake End"
+          },
+          "work_start": {
+            "type": "string",
+            "format": "time",
+            "title": "Work Start"
+          },
+          "work_end": {
+            "type": "string",
+            "format": "time",
+            "title": "Work End"
+          },
+          "work_days": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Work Days"
+          },
           "next_briefing_at": {
             "anyOf": [
               {
@@ -2957,7 +2984,12 @@
           "briefing_enabled",
           "briefing_time",
           "timezone",
-          "briefing_telegram_enabled"
+          "briefing_telegram_enabled",
+          "awake_start",
+          "awake_end",
+          "work_start",
+          "work_end",
+          "work_days"
         ],
         "title": "BriefingSettingsRead"
       },
@@ -3007,6 +3039,70 @@
               }
             ],
             "title": "Briefing Telegram Enabled"
+          },
+          "awake_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Awake Start"
+          },
+          "awake_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Awake End"
+          },
+          "work_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Start"
+          },
+          "work_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work End"
+          },
+          "work_days": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer",
+                  "maximum": 6.0,
+                  "minimum": 0.0
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Days"
           }
         },
         "additionalProperties": false,

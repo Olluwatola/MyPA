@@ -90,6 +90,12 @@ def audit_rows():
         yield SimpleNamespace(access=access, decision=decision)
 
 
+@pytest.fixture(autouse=True)
+def _no_user_row():
+    with patch("src.app.core.integrations.jobs.crud_users.get", new=AsyncMock(return_value=None)):
+        yield
+
+
 class TestPullGmailPubsubNotifications:
     @pytest.mark.asyncio
     async def test_no_messages_is_a_no_op(self, mock_db):
@@ -501,7 +507,7 @@ class TestRunOnboardingIngestion:
             await jobs.run_onboarding_ingestion(ctx={}, user_id=str(uuid7()))
 
         assert mock_pipeline.call_count == 2
-        mock_synthesis.assert_called_once_with(ANY, [("email", "s1")], [])  # ANY = user_id
+        mock_synthesis.assert_called_once_with(ANY, [("email", "s1")], [], None)  # ANY = user_id
         mock_write_result.assert_called_once()
         update_object = mock_write_result.call_args.args[2]
         assert update_object["onboarding_status"] == "ready"
@@ -550,7 +556,7 @@ class TestRunOnboardingIngestion:
 
         mock_pipeline.assert_called_once()
         mock_memory_records_crud.get.assert_called_once_with(db=mock_db, id=recovered_memory_record_id)
-        mock_synthesis.assert_called_once_with(ANY, [("email", "recovered s1"), ("email", "s2")], [])  # ANY = user_id
+        mock_synthesis.assert_called_once_with(ANY, [("email", "recovered s1"), ("email", "s2")], [], None)
 
     @pytest.mark.asyncio
     async def test_retry_recovers_summaries_for_previously_synced_items(self, mock_db):
@@ -617,6 +623,7 @@ class TestRunOnboardingIngestion:
                 ("calendar", "prior-attempt calendar summary"),
             ],
             [],  # open goals injected into synthesis
+            None,  # no user row, so no own name
         )
 
     @pytest.mark.asyncio

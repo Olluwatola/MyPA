@@ -9,6 +9,7 @@ from uuid6 import uuid7
 
 from src.app.core.llm import agent_tools, approvals
 from src.app.core.llm.agent import AgentResult, AgentSuspended, ToolActionFailed, run_agent
+from src.app.core.llm.approvals import answer_typed
 from src.app.core.llm.provider import LlmCompletionResult, LlmUsage, ToolCall
 from src.app.core.telegram import jobs
 
@@ -170,3 +171,41 @@ async def test_delete_and_restore_act_only_on_the_saved_ids():
             text = await handler(AsyncMock(), uuid7(), args)
         assert "Go to gym" in text
         assert act.await_args.args[2] == item_id
+
+
+class TestAnswerTyped:
+    async def _typed(self, text: str, tool: str = "create_task", arguments: dict | None = None) -> tuple[bool, object]:
+        message = {"type": "task_confirmation", "resolved_at": None, "agent_run_id": uuid7(),
+                   "options": [{"id": "y"}, {"id": "n"}]}
+        run = {"id": uuid7(), "state": {"remaining_calls": [{"name": tool, "arguments": arguments or {}}]}}
+        with (
+            patch(
+                "src.app.core.llm.approvals.crud_messages.get_multi",
+                new=AsyncMock(return_value={"data": [message]}),
+            ),
+            patch("src.app.core.llm.approvals.crud_agent_runs.get", new=AsyncMock(return_value=run)),
+            patch("src.app.core.llm.approvals.answer_confirmation", new=AsyncMock(return_value="accepted")) as answer,
+        ):
+            handled = await answer_typed(AsyncMock(), uuid7(), uuid7(), text, channel="in_app", queue=AsyncMock())
+        return handled, answer
+
+    @pytest.mark.asyncio
+    async def test_a_clear_yes_answers_the_open_question(self):
+        handled, answer = await self._typed("Yes!")
+        assert handled is True
+        assert answer.await_args.kwargs["option_id"] == "y" and answer.await_args.kwargs["typed"] is True
+
+    @pytest.mark.asyncio
+    async def test_yes_with_more_words_is_an_ordinary_message(self):
+        handled, answer = await self._typed("yes, but Friday")
+        assert handled is False
+        answer.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tool", "arguments"), [("delete_items", {}), ("move_event", {"guests": ["a@b.test"]})]
+    )
+    async def test_delete_and_guest_changes_need_a_tap(self, tool, arguments):
+        handled, answer = await self._typed("yes", tool, arguments)
+        assert handled is False
+        answer.assert_not_awaited()

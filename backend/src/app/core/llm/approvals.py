@@ -35,6 +35,7 @@ async def answer_confirmation(
     channel: MessageChannel,
     queue: Any,
     chat_id: int | None = None,
+    typed: bool = False,
 ) -> AnswerOutcome:
     """`option_id` answers a yes/no question, `option_ids` a pick-several one. `chat_id` is set for a
     Telegram tap, so the reply goes back there."""
@@ -78,21 +79,73 @@ async def answer_confirmation(
             db,
             message["id"],
             user_id,
-            option_id=None if expired or picks is not None else decision,
+            # A typed answer is already in the chat as the user's own message; recording the option
+            # too would show it twice.
+            option_id=None if expired or typed or picks is not None else decision,
             option_ids=None if expired else option_ids,
             text=None,
             channel=channel,
         )
     await db.commit()
+    if typed and message and cache.client is not None:  # no tap happened, so tell the page to drop the buttons
+        answered = await crud_messages.get(db=db, id=message["id"], schema_to_select=MessageRead)
+        await publish_message(cache.client, user_id, answered)
 
     tool_name = run["state"]["remaining_calls"][0]["name"]
     outcome = "expired" if expired else {"y": "approved", "a": "always", "n": "refused"}[decision]
-    await record_approval(db, user_id, run["conversation_id"], run_id, tool_name, outcome)
+    await record_approval(db, user_id, run["conversation_id"], run_id, tool_name, outcome, typed=typed)
     if expired:
         await _post_expired(db, user_id, run["conversation_id"], channel, chat_id, queue)
         return "expired"
     await queue.enqueue_job("resume_agent_run", str(user_id), chat_id, str(run_id), decision, picks)
     return "accepted"
+
+
+TYPED_ANSWERS = {
+    **dict.fromkeys(("yes", "y", "yeah", "yep", "ok", "okay", "sure", "go ahead", "yes please"), "y"),
+    **dict.fromkeys(("no", "n", "nope", "cancel", "no thanks"), "n"),
+}
+
+
+def needs_tap(tool_name: str, arguments: dict) -> bool:
+    """A delete, or a change that emails other people, is never approved by typing."""
+    return tool_name == "delete_items" or bool(arguments.get("guests"))
+
+
+async def answer_typed(
+    db: AsyncSession,
+    user_id: uuid_pkg.UUID,
+    conversation_id: uuid_pkg.UUID,
+    text: str,
+    *,
+    channel: MessageChannel,
+    queue: Any,
+    chat_id: int | None = None,
+) -> bool:
+    """A clear typed yes or no to the approval the assistant just asked for (1.20). Plain code, no
+    model: anything else ('yes, but Friday') is an ordinary message. True = the turn is handled."""
+    decision = TYPED_ANSWERS.get(text.strip().lower().rstrip(".! "))
+    if decision is None:
+        return False
+    found: Any = await crud_messages.get_multi(
+        db=db, user_id=user_id, conversation_id=conversation_id, role="assistant", sort_columns="seq",
+        sort_orders="desc", limit=1, schema_to_select=MessageRead, return_total_count=False,
+    )
+    message = found["data"][0] if found["data"] else None
+    if not message or message["type"] != "task_confirmation" or message["resolved_at"]:
+        return False
+    if decision not in {o["id"] for o in message["options"] or []}:
+        return False  # a pick-several question
+    run = await crud_agent_runs.get(db=db, id=message["agent_run_id"], user_id=user_id, schema_to_select=AgentRunRead)
+    if not run:
+        return False
+    call = run["state"]["remaining_calls"][0]
+    if needs_tap(call["name"], call.get("arguments") or {}):
+        return False
+    outcome = await answer_confirmation(
+        db, user_id, run["id"], option_id=decision, channel=channel, queue=queue, chat_id=chat_id, typed=True
+    )
+    return outcome in ("accepted", "expired")
 
 
 async def _post_expired(

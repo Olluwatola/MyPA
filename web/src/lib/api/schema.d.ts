@@ -956,6 +956,28 @@ export interface components {
             timezone: string;
             /** Briefing Telegram Enabled */
             briefing_telegram_enabled: boolean;
+            /**
+             * Awake Start
+             * Format: time
+             */
+            awake_start: string;
+            /**
+             * Awake End
+             * Format: time
+             */
+            awake_end: string;
+            /**
+             * Work Start
+             * Format: time
+             */
+            work_start: string;
+            /**
+             * Work End
+             * Format: time
+             */
+            work_end: string;
+            /** Work Days */
+            work_days: number[];
             /** Next Briefing At */
             next_briefing_at?: string | null;
         };
@@ -973,6 +995,16 @@ export interface components {
             timezone?: string | null;
             /** Briefing Telegram Enabled */
             briefing_telegram_enabled?: boolean | null;
+            /** Awake Start */
+            awake_start?: string | null;
+            /** Awake End */
+            awake_end?: string | null;
+            /** Work Start */
+            work_start?: string | null;
+            /** Work End */
+            work_end?: string | null;
+            /** Work Days */
+            work_days?: number[] | null;
         };
         /**
          * CalendarEventSnapshot
