@@ -72,7 +72,7 @@ class TestProcessTelegramMessage:
 
             await jobs.process_telegram_message(ctx, str(user_id), 42, "hello there")
 
-        mock_cache.client.set.assert_called_once_with("telegram_processing_lock:42", "1", nx=True, ex=30)
+        mock_cache.client.set.assert_called_once_with("telegram_processing_lock:42", "1", nx=True, ex=600)
         mock_cache.client.delete.assert_called_once_with("telegram_processing_lock:42")
 
         # Routed via the resolver; the `send` transition fired with the link id.

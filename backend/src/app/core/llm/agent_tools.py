@@ -20,6 +20,7 @@ from ...crud.crud_integration_connections import crud_integration_connections
 from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
 from ...crud.crud_messages import crud_messages
 from ...crud.crud_tasks import crud_tasks
+from ...crud.crud_users import crud_users
 from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
 from ...schemas.briefing_correction import BriefingCorrectionRead
 from ...schemas.goal import GoalCreateInternal, GoalRead
@@ -28,10 +29,12 @@ from ...schemas.message import MessageExtractionRead
 from ...schemas.task import TaskCreateInternal, TaskRead
 from ..briefing.corrections import log_rule_change
 from ..goals.context import format_goals_for_chat, load_open_goals
+from ..hours import unavailable_spans
 from ..integrations.google_calendar import calendar_list_events, parse_calendar_event
 from ..integrations.token_refresh import get_valid_access_token
 from ..items.deletion import delete_item, undelete_item
 from ..items.sticky import TASK_STICKY_FLAGS, manual_edit_flags
+from ..scouring.gaps import free_time_gaps
 from ..utils import queue
 from .agent import Prepared, Tool, ToolActionFailed
 from .agent_calendar_tools import CALENDAR_TOOLS, EVENT_LIMIT, _user_zone, log_reads
@@ -106,7 +109,7 @@ async def _search_tasks(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) ->
         filters["due_date__lt" if due == "overdue" else "due_date" if due == "today" else "due_date__gt"] = today
     result = await crud_tasks.get_multi(
         db=db,
-        limit=TASK_TOOL_LIMIT,
+        limit=None,
         schema_to_select=TaskRead,
         return_total_count=False,
         sort_columns="due_date" if due else "created_at",
@@ -122,7 +125,11 @@ async def _search_tasks(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) ->
         ]
     if not rows:
         return "No matching tasks."
-    return "\n".join(_format_task(r) for r in rows)
+    lines = [_format_task(r) for r in rows[:TASK_TOOL_LIMIT]]
+    total = f"{len(rows)} matching tasks"
+    if len(rows) > TASK_TOOL_LIMIT:
+        total += f"; only the first {TASK_TOOL_LIMIT} are listed"
+    return "\n".join([total + ":", *lines])
 
 
 async def _list_goals(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -> str:
@@ -164,12 +171,38 @@ async def _read_calendar(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict) -
     end = _parse_dt(args.get("end"), start + timedelta(days=CALENDAR_DEFAULT_DAYS), zone)
     access_token = await get_valid_access_token(db, connection)
     events = await calendar_list_events(access_token, start, end)
+    user = await crud_users.get(db=db, id=user_id)
+    free = _free_time(user, events, max(start, now).astimezone(zone), end.astimezone(zone)) if user else ""
     if not events:
-        return "No events in that window."
+        return f"No events in that window.\n{free}".strip()
     await log_reads(db, user_id, "calendar", [e["id"] for e in events if e.get("id")], "agent read calendar")
     lines = "\n".join(f"- {parse_calendar_event(e)}" for e in events[:EVENT_LIMIT])
     extra = len(events) - EVENT_LIMIT
-    return f"{lines}\n+{extra} more events" if extra > 0 else lines
+    if extra > 0:
+        lines += f"\n+{extra} more events"
+    return f"{lines}\n{free}".strip()
+
+
+FREE_MINUTES = 30
+FREE_SLOT_LIMIT = 15
+
+
+def _free_time(user: dict[str, Any], events: list[dict[str, Any]], start: datetime, end: datetime) -> str:
+    """Worked out in code: the model missed gaps and offered times when the user is asleep."""
+
+    def slots(hours: dict[str, Any]) -> str:
+        gaps = free_time_gaps(events, start, end, FREE_MINUTES, unavailable_spans(hours, start, end))
+        zone = start.tzinfo
+        text = [
+            f"{a.astimezone(zone):%a %d %b %H:%M}-{b.astimezone(zone):%H:%M}" for a, b in gaps[:FREE_SLOT_LIMIT]
+        ]
+        return ", ".join(text) or "none"
+
+    return (
+        f"Free slots of {FREE_MINUTES}+ minutes, already worked out. Offer only these:\n"
+        f"Awake and off work: {slots(user)}\n"
+        f"Awake, work hours included: {slots({**user, 'work_days': []})}"
+    )
 
 
 SIMULATE_DEFAULT_HOURS = 1
@@ -208,6 +241,12 @@ async def _simulate_schedule(db: AsyncSession, user_id: uuid_pkg.UUID, args: dic
 # of fold #6 (slice 11). Flagged in the decisions-log.
 
 
+def _create_task_label(args: dict) -> str:
+    title = (args.get("title") or "").strip()[:60] or "…"
+    due = _parse_date(args.get("due_date"))
+    return f"Create task “{title}”{f', due {due:%a %d %b %Y}' if due else ''}?"
+
+
 def _match(rows: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
     q = query.strip().lower()
     return [r for r in rows if q in r["title"].lower()]
@@ -243,7 +282,7 @@ async def _enqueue_status_sync(item_type: str, item_id: uuid_pkg.UUID) -> None:
 
 async def _open_tasks(db: AsyncSession, user_id: uuid_pkg.UUID) -> list[dict[str, Any]]:
     result = await crud_tasks.get_multi(
-        db=db, user_id=user_id, is_deleted=False, status="open", limit=TASK_TOOL_LIMIT,
+        db=db, user_id=user_id, is_deleted=False, status="open", limit=None,
         schema_to_select=TaskRead, return_total_count=False,
     )
     return list(result["data"])  # type: ignore[arg-type]
@@ -251,7 +290,7 @@ async def _open_tasks(db: AsyncSession, user_id: uuid_pkg.UUID) -> list[dict[str
 
 async def _live_goals(db: AsyncSession, user_id: uuid_pkg.UUID) -> list[dict[str, Any]]:
     result = await crud_goals.get_multi(
-        db=db, user_id=user_id, is_deleted=False, limit=TASK_TOOL_LIMIT,
+        db=db, user_id=user_id, is_deleted=False, limit=None,
         schema_to_select=GoalRead, return_total_count=False,
     )
     return list(result["data"])  # type: ignore[arg-type]
@@ -469,7 +508,7 @@ async def _get_item_origin(db: AsyncSession, user_id: uuid_pkg.UUID, args: dict)
         raise ToolActionFailed("Provide item_type (task or goal) and the item's name.")
     if item_type == "task":
         result = await crud_tasks.get_multi(
-            db=db, user_id=user_id, is_deleted=False, limit=TASK_TOOL_LIMIT,
+            db=db, user_id=user_id, is_deleted=False, limit=None,
             schema_to_select=TaskRead, return_total_count=False, sort_columns="created_at", sort_orders="desc",
         )
         rows = list(result["data"])  # type: ignore[arg-type]
@@ -699,7 +738,7 @@ WRITE_TOOLS: list[Tool] = [
         handler=_create_task,
         writes=True,
         always_allowed=True,
-        confirm_label=lambda a: f"Create task “{(a.get('title') or '').strip()[:60] or '…'}”?",
+        confirm_label=_create_task_label,
     ),
     Tool(
         definition=ToolDefinition(

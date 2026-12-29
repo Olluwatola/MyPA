@@ -43,6 +43,7 @@ from .scouring.jobs import apply_scouring_choice, enqueue_due_scouring, run_scou
 from .setup import build_llm_service, close_redis_cache_pool, create_redis_cache_pool
 from .tasks.jobs import TASK_FIELD_GUESS_MAX_TRIES, guess_task_fields
 from .telegram.jobs import (
+    PROCESSING_MAX_TRIES,
     process_telegram_callback,
     process_telegram_message,
     resume_agent_ask,
@@ -98,11 +99,11 @@ class WorkerSettings:
         func(send_telegram_message, max_tries=5),
         # One try: the person can ask again, and a retry could send two links.
         func(send_password_reset_email, max_tries=1, keep_result=0),
-        # max_tries=5 exists only to let the per-chat processing-lock contention retry
+        # The high max_tries exists only to let the per-chat processing-lock contention retry
         # (see jobs.py's docstring) actually happen — a genuinely failed turn still just
         # propagates uncaught after the lock is held, which ARQ never retries regardless
         # of max_tries, so this does not reopen the door to duplicate side effects.
-        func(process_telegram_message, max_tries=5, timeout=600),
+        func(process_telegram_message, max_tries=PROCESSING_MAX_TRIES, timeout=600),
         func(process_telegram_callback, max_tries=5),
         # A failed resume propagates uncaught (ARQ won't retry it) rather than risk re-running a
         # just-executed write — same single-attempt contract as process_telegram_message.
