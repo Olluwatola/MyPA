@@ -301,7 +301,7 @@ class TestClarificationConversation:
             patch(f"{MODULE}.assemble_history", new=AsyncMock(return_value=history)),
             patch(f"{MODULE}.bind_turn_origin", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.today_message", new=AsyncMock(return_value=None)),
-            patch(f"{MODULE}.get_oldest_pending_clarification", new=AsyncMock(return_value={"notion_page_id": "p1"})),
+            patch(f"{MODULE}.pending_blocks", new=AsyncMock(return_value=[{"number": 1}])),
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.load_tool_grants", new=AsyncMock(return_value=frozenset())),
             patch(f"{MODULE}.record_agent_decision", new=AsyncMock()) as record,
@@ -313,5 +313,5 @@ class TestClarificationConversation:
         assert reply.text == "Linked it."
         classify.assert_not_awaited()  # a clarification conversation always runs the agent
         tool_names = [t.definition.name for t in run_agent.call_args.args[3]]
-        assert "read_notion_clarification" in tool_names and "link_notion_block_to_goal" in tool_names
+        assert "read_notion_clarification" in tool_names and "settle_notion_block" in tool_names
         record.assert_awaited_once()

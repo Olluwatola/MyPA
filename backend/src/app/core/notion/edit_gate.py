@@ -138,7 +138,7 @@ async def _handle_fresh_classification(
             actions = [NotionPersistenceAction(kind="link", item_type="goal", item_id=resolved_goal_id)]
             await persist_notion_block_outcome(db, user_id, notion_block_id, notion_page_id, result.summary, actions)
         else:
-            await escalate_insufficient_context(db, redis, user_id, notion_block_sync_id, result.summary)
+            await escalate_insufficient_context(db, user_id, notion_block_sync_id, result.summary)
 
     await record_notion_classification_decision(
         db, user_id, mode="fresh", block_id=notion_block_id, outcome=result.outcome, items_created=created
@@ -200,7 +200,7 @@ async def _handle_anchored_classification(
     if result.insufficient_context:
         resolved_goal_id = await resolve_against_existing_goals(db, user_id, result.summary)
         if resolved_goal_id is None:
-            await escalate_insufficient_context(db, redis, user_id, notion_block_sync_id, result.summary)
+            await escalate_insufficient_context(db, user_id, notion_block_sync_id, result.summary)
 
     await record_notion_classification_decision(
         db,

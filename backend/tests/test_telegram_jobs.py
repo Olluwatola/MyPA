@@ -458,6 +458,7 @@ class TestAgentConfirm:
             patch(f"{MODULE}.crud_messages") as msgs,
             patch(f"{MODULE}.load_tool_grants", new=AsyncMock(return_value=frozenset())),
             patch(f"{MODULE}.bind_turn_origin", new=AsyncMock()),
+            patch(f"{MODULE}.tools_for_chat", new=AsyncMock(return_value=[])),
             patch(f"{MODULE}.today_message", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.resume_agent", new=AsyncMock(return_value=outcome)) as resume,
             patch(f"{MODULE}._grant_tool", new=AsyncMock()) as grant,

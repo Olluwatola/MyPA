@@ -27,7 +27,8 @@ from ..db.database import local_session
 from ..feed.resolution import resolve_message
 from ..integrations.jobs import _retry_delay_seconds
 from ..llm.agent import AgentResult, AgentSuspended, resume_agent
-from ..llm.agent_tools import AGENT_TOOLS, mark_handled
+from ..llm.agent_notion_tools import tools_for_chat
+from ..llm.agent_tools import mark_handled
 from ..llm.approvals import answer_confirmation, answer_typed
 from ..llm.chat import (
     AGENT_CONFIRM_PREFIX,
@@ -533,7 +534,7 @@ async def _resume_confirmed(
         db,
         user_uuid,
         state,
-        AGENT_TOOLS,
+        await tools_for_chat(db, user_uuid, conversation_id),
         grants,
         decision="skip" if decision == "n" else "run",
         today=await today_message(db, user_uuid),
@@ -709,7 +710,7 @@ async def resume_agent_ask(
                     db,
                     user_uuid,
                     run["state"],
-                    AGENT_TOOLS,
+                    await tools_for_chat(db, user_uuid, run["conversation_id"]),
                     grants,
                     answer=answer,
                     today=await today_message(db, user_uuid),

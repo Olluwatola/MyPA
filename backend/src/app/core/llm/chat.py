@@ -34,7 +34,7 @@ from ..briefing.schedule import today_line, user_zone
 from ..config import settings
 from ..goals.context import format_goals_for_chat, load_open_goals
 from ..hours import hours_line
-from ..notion.clarification import get_oldest_pending_clarification
+from ..notion.clarification import pending_blocks
 from . import service
 from .agent import DEFAULT_MAX_STEPS, AgentResult, AgentSuspended, StepCallback, run_agent
 from .agent_notion_tools import CLARIFICATION_TOOLS
@@ -100,11 +100,12 @@ PLAN_SYSTEM_PROMPT = (
 )
 
 CLARIFICATION_SYSTEM_PROMPT = (
-    "You are MyPA, helping the user clarify where a specific piece of their Notion content belongs. A block from "
-    "their Notion was flagged as unclear. Use read_notion_clarification to see the actual block and the rest of "
-    "its page before you ask or answer, and go back and forth with the user as needed. Resolve it by linking the "
-    "block to one of their goals with link_notion_block_to_goal — or, if it's genuinely new, create the goal or "
-    "task first and then link it. Keep it brief and concrete."
+    "You are MyPA, helping the user file lines from their Notion that were flagged as unclear. This chat lists "
+    "them by number. Use read_notion_clarification to see the lines and their pages before you ask or answer. "
+    "The user answers by number, like '1 Redis, 2 new task, 3 skip': call settle_notion_block once for each line "
+    "they answered, with action goal, task or skip. Create a goal first only when the one they name doesn't "
+    "exist. Never settle a line they didn't answer, and a question about something else settles nothing. Keep "
+    "it brief and concrete."
 )
 
 IntakeKind = Literal["simple", "agent", "plan"]
@@ -532,23 +533,15 @@ async def _run_clarification_reply(
     db: AsyncSession, user_id: uuid_pkg.UUID, conversation: dict[str, Any], *, on_step: StepCallback | None = None
 ) -> AgentResult | AgentSuspended:
     """A turn in a Notion clarification conversation (fold #6): the agent runs with the Notion
-    clarification tools on top of the normal set, seeded with which block it's resolving and the
-    user's open goals, and works the back-and-forth until the block is linked."""
+    clarification tools on top of the normal set, seeded with the lines still open and the user's
+    goals."""
     history = await assemble_history(db, user_id, conversation)
     messages = [LlmMessage(role="system", content=CLARIFICATION_SYSTEM_PROMPT)]
     if today := await today_message(db, user_id):
         messages.append(LlmMessage(role="system", content=today))
-    pending = await get_oldest_pending_clarification(db, user_id)
-    if pending:
-        messages.append(
-            LlmMessage(
-                role="system",
-                content=(
-                    f"The Notion block being clarified is on page {pending['notion_page_id']}. "
-                    "Call read_notion_clarification to read it before deciding."
-                ),
-            )
-        )
+    if pending := await pending_blocks(db, user_id, conversation["id"]):
+        numbers = ", ".join(str(p["number"]) for p in pending)
+        messages.append(LlmMessage(role="system", content=f"Lines still waiting in this chat: {numbers}."))
     open_goals = await load_open_goals(db, user_id)
     if open_goals:
         messages.append(

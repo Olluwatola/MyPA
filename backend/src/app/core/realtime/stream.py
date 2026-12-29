@@ -38,7 +38,7 @@ AGENT_STEP_PHRASES = {
     "link_task_to_goal": "Linking a task to a goal",
     "ask_user": "Asking you something",
     "read_notion_clarification": "Reading the Notion block",
-    "link_notion_block_to_goal": "Filing the Notion block",
+    "settle_notion_block": "Filing the Notion block",
 }
 
 

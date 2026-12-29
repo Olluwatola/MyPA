@@ -4,7 +4,7 @@ removed at the end."""
 
 import uuid as uuid_pkg
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -77,7 +77,8 @@ async def world(sessions: Session) -> AsyncGenerator[dict, None]:
         foreign = Task(user_id=other.id, title="Theirs", source="conversation", origin=_origin(theirs))
         block = NotionBlockSync(
             user_id=me.id, notion_block_id="b", notion_page_id="p", last_edited_time=datetime.now(UTC),
-            content_fingerprint=1, clarification_requested_at=question.created_at,
+            content_fingerprint=1,
+            clarification_requested_at=question.created_at + timedelta(microseconds=7),
         )
         rule = BriefingCorrection(user_id=me.id, text="Lead with deadlines")
         db.add_all([task, gone, goal, mail, foreign, block, rule])
