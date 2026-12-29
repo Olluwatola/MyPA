@@ -177,6 +177,7 @@ async def resume_agent(
     call = pending.pop(0)  # the paused call: a write awaiting confirmation, or an ask awaiting its answer
     made.append((call.name, call.arguments))
     tool = registry.get(call.name)
+    barred: set[str] = set()
     if answer is not None:  # ask: the user's answer is the observation
         observation = answer if isinstance(answer, str) else "; ".join(answer)
         outcomes.append((call.name, True))
@@ -185,6 +186,9 @@ async def resume_agent(
         outcomes.append((call.name, ok))
         if tool is not None and tool.writes and not ok:
             failures.append(observation)
+            # Not offered again in this turn: a retry would only ask the user to approve it again.
+            barred = {call.name}
+            observation += " The user already approved this, so don't try it again; tell them what failed."
     else:
         observation = (
             f"The user declined to run '{call.name}', so it was not performed. That is their answer: "
@@ -196,7 +200,7 @@ async def resume_agent(
     return await _drive(
         db, user_id, work, tools, grants, state["tier"], step=state["step"], pending=pending, made=made,
         outcomes=outcomes, failures=failures, max_steps=state["max_steps"], on_step=on_step,
-        enforce_cap=enforce_cap,
+        enforce_cap=enforce_cap, barred=barred,
     )
 
 
@@ -215,10 +219,11 @@ async def _drive(
     max_steps: int,
     on_step: StepCallback | None = None,
     enforce_cap: bool = True,
+    barred: set[str] | None = None,
 ) -> AgentResult | AgentSuspended:
     assert service.llm_service is not None
     registry = {t.definition.name: t for t in tools}
-    tool_defs = [t.definition for t in tools]
+    tool_defs = [t.definition for t in tools if t.definition.name not in (barred or ())]
     outside = {name for name, t in registry.items() if t.outside}
     redactor = Redactor()  # one token map for every call of this drive; saved run state stays unmasked
 

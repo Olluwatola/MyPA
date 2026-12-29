@@ -9,6 +9,7 @@ class TelegramMessage(BaseModel):
     """Only the fields this app actually reads out of Telegram's `Message` object."""
 
     chat: TelegramChat
+    message_id: int | None = None
     text: str | None = None
 
 

@@ -112,6 +112,7 @@ class TestReadCalendar:
             patch(f"{MODULE}.get_valid_access_token", new=AsyncMock(return_value="tok")),
             patch(f"{MODULE}.calendar_list_events", new=AsyncMock(return_value=[{"summary": "Standup"}])),
             patch(f"{MODULE}.parse_calendar_event", return_value="Standup at 9am"),
+            patch(f"{MODULE}.crud_users.get", new=AsyncMock(return_value=None)),
         ):
             out = await _read_calendar(mock_db, uuid4(), {"start": "2026-12-01", "end": "2026-12-02"})
         assert out == "- Standup at 9am"

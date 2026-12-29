@@ -51,13 +51,17 @@ from ..realtime.stream import publish_message
 from ..scouring.picks import CALLBACK_PREFIX as SCOURING_CALLBACK_PREFIX
 from ..scouring.picks import parse_scouring_callback, record_scouring_pick
 from ..utils import cache
-from .client import telegram_answer_callback_query, telegram_send_message
+from .client import telegram_answer_callback_query, telegram_clear_buttons, telegram_send_message
 from .navigation import NAV_PREFIX, handle_nav_callback
 
 logger = logging.getLogger(__name__)
 
 PROCESSING_LOCK_PREFIX = "telegram_processing_lock"
-PROCESSING_LOCK_TTL_SECONDS = 30
+# Outlives the longest turn (the job timeout); the lock is released as soon as a turn ends.
+PROCESSING_LOCK_TTL_SECONDS = 600
+PROCESSING_RETRY_SECONDS = 5
+# Enough tries to wait out a whole turn, so a message sent meanwhile is never dropped.
+PROCESSING_MAX_TRIES = PROCESSING_LOCK_TTL_SECONDS // PROCESSING_RETRY_SECONDS + 5
 
 # Per-run accumulated multi-select interrupt choices (Feature 1.11), cleared on Done.
 ASK_SELECTION_PREFIX = "telegram_ask_selection"
@@ -71,7 +75,7 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
     context and risking replies landing out of order. The lock serializes processing per
     `chat_id`; a blocked attempt defers and retries rather than proceeding.
 
-    `max_tries=5` in core/worker.py exists ONLY to let that lock-contention retry actually
+    `PROCESSING_MAX_TRIES` in core/worker.py exists ONLY to let that lock-contention retry actually
     happen — it does not reopen the door to retrying a genuinely failed turn. The `Retry`
     below is the sole path that raises before any write happens, so it's always safe to
     retry. Anything that fails *after* the lock is held (the DB writes/LLM calls in the
@@ -84,7 +88,8 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
     lock_key = f"{PROCESSING_LOCK_PREFIX}:{chat_id}"
     acquired = await cache.client.set(lock_key, "1", nx=True, ex=PROCESSING_LOCK_TTL_SECONDS)
     if not acquired:
-        raise Retry(defer=2)
+        # shortcut: waiting messages are not strictly first-in; queue per chat if order ever matters.
+        raise Retry(defer=PROCESSING_RETRY_SECONDS)
 
     try:
         user_uuid = uuid_pkg.UUID(user_id)
@@ -298,7 +303,7 @@ async def _handle_scouring_callback(user_id: str, callback_query_id: str, data: 
 
 
 async def process_telegram_callback(
-    ctx: dict[str, Any], user_id: str, chat_id: int, callback_query_id: str, data: str
+    ctx: dict[str, Any], user_id: str, chat_id: int, callback_query_id: str, data: str, message_id: int | None = None
 ) -> None:
     """Handles an inline-keyboard tap: a morning-briefing direction (Feature 1.10), a write-confirm
     (slice 5), or conversation navigation (1.10.5). Every callback is answered (clears the tap
@@ -316,6 +321,11 @@ async def process_telegram_callback(
         return
     if data.startswith(AGENT_CONFIRM_PREFIX):
         await _handle_agent_confirm(ctx, user_id, chat_id, callback_query_id, data)
+        if message_id is not None:
+            try:
+                await telegram_clear_buttons(chat_id, message_id)
+            except httpx.HTTPError:
+                logger.warning(f"Couldn't clear the buttons in chat {chat_id}.")
         return
     if data.startswith(NAV_PREFIX):
         await handle_nav_callback(ctx, user_id, chat_id, callback_query_id, data)

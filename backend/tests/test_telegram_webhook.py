@@ -157,7 +157,7 @@ class TestCallbackQuery:
 
         assert response.status_code == 204
         mock_queue.pool.enqueue_job.assert_called_once_with(
-            "process_telegram_callback", str(user_id), 99, "cq-1", "notion_goal:abc"
+            "process_telegram_callback", str(user_id), 99, "cq-1", "notion_goal:abc", None
         )
 
     @pytest.mark.asyncio

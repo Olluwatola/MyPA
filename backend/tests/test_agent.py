@@ -315,3 +315,6 @@ class TestVerifyBeforeClaim:
         assert isinstance(result, AgentResult)
         assert result.verified is True
         assert result.text == "Actually, I couldn't."
+        # The failed action isn't offered again, so it can't ask for a second approval.
+        offered = [t.name for t in svc.complete.call_args_list[1].kwargs["tools"]]
+        assert "create_task" not in offered
