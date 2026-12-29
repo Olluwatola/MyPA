@@ -23,7 +23,7 @@ from .validation_retry import run_with_validation_retry
 
 # Versioned prompt (D-11), recorded on the decision-log row — same single-constant shape as
 # EXTRACTION_PROMPT_VERSION / BRIEFING_PROMPT_VERSION.
-TASK_FIELD_GUESS_PROMPT_VERSION = "task_field_guess@1"
+TASK_FIELD_GUESS_PROMPT_VERSION = "task_field_guess@2"
 
 SYSTEM_PROMPT = (
     "You estimate missing priority fields for ONE task a user just typed into their personal "
@@ -90,7 +90,7 @@ def _render_inputs(task: Mapping[str, Any], fields: list[str], inputs: TaskPrior
 
 
 async def call_task_field_guess_llm(
-    task: Mapping[str, Any], fields: list[str], inputs: TaskPriorityInputs
+    task: Mapping[str, Any], fields: list[str], inputs: TaskPriorityInputs, today: str = ""
 ) -> TaskFieldGuess:
     assert service.llm_service is not None, "llm_service not initialized — call build_llm_service() at startup first."
     user_id: uuid_pkg.UUID = task["user_id"]
@@ -98,7 +98,7 @@ async def call_task_field_guess_llm(
         llm_service=service.llm_service,
         tier="medium",
         messages=[
-            LlmMessage(role="system", content=SYSTEM_PROMPT),
+            LlmMessage(role="system", content=f"{SYSTEM_PROMPT}\n{today}".rstrip()),
             LlmMessage(role="user", content=_render_inputs(task, fields, inputs)),
         ],
         response_format=TASK_FIELD_GUESS_RESPONSE_FORMAT,

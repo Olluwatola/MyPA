@@ -15,6 +15,10 @@ export const loginSchema = z.object({
   password: z.string().min(1, "Enter your password."),
 });
 
+export const forgotPasswordSchema = z.object({ email });
+
+export const resetPasswordSchema = z.object({ password: z.string().min(8, "Use at least 8 characters.") });
+
 export const signupSchema = z.object({
   firstName: z.string().trim().min(1, "Enter your first name.").max(30, "Use 30 characters or fewer."),
   lastName: z.string().trim().max(30, "Use 30 characters or fewer."),

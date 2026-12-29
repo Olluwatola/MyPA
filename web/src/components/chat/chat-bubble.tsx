@@ -24,6 +24,8 @@ type ChatBubbleProps = {
  */
 export function ChatBubble({ message, timeZone, grouped, live, onRetry }: ChatBubbleProps) {
   const isUser = message.role === "user";
+  // An approval shows exactly what will be saved or sent (an email draft), so never as Markdown.
+  const plain = isUser || message.type === "task_confirmation";
   const failed = message.pending === "failed";
   const waiting = message.pending === "sending";
   const label = isUser ? formatTime(message.created_at, timeZone) : `MyPA · ${formatTime(message.created_at, timeZone)}`;
@@ -39,14 +41,14 @@ export function ChatBubble({ message, timeZone, grouped, live, onRetry }: ChatBu
       <div
         className={cn(
           "max-w-[85%] break-words px-3.5 py-2.5 text-body text-ink",
-          // Assistant turns are Markdown (its own block spacing); user turns are plain text, so keep
-          // their literal newlines.
-          isUser ? "whitespace-pre-wrap rounded-lg rounded-br-sm bg-accent-soft" : "rounded-lg rounded-bl-sm bg-muted",
+          // Assistant turns are Markdown (its own block spacing); plain text keeps its literal newlines.
+          isUser ? "rounded-lg rounded-br-sm bg-accent-soft" : "rounded-lg rounded-bl-sm bg-muted",
+          plain && "whitespace-pre-wrap",
           waiting && "opacity-70",
         )}
         aria-label={`${isUser ? "You" : "MyPA"}, ${formatTime(message.created_at, timeZone)}: ${message.content}`}
       >
-        {isUser ? message.content : <Markdown>{message.content}</Markdown>}
+        {plain ? message.content : <Markdown>{message.content}</Markdown>}
       </div>
       {failed ? (
         <p className="text-xs text-danger">

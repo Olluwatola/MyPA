@@ -2,7 +2,7 @@ import uuid as uuid_pkg
 from datetime import date
 
 from sqlalchemy import Boolean, Date, ForeignKey, String
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..core.db.database import Base
@@ -47,3 +47,5 @@ class Goal(Base, UUIDMixin, TimestampMixin, SoftDeleteMixin):
 
     title_manually_set: Mapped[bool] = mapped_column(Boolean, default=False)
     description_manually_set: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Where it came from (1.17): ItemOrigin JSON, written once at create, never overwritten. Null = manual.
+    origin: Mapped[dict | None] = mapped_column(JSONB, nullable=True, default=None)

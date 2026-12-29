@@ -132,3 +132,40 @@ describe("MessageList — answering", () => {
     await waitFor(() => expect(sentBodies("POST /feed/iq/response").at(-1)).toEqual({ option_id: "yes" }));
   });
 });
+
+describe("MessageList — write confirmations", () => {
+  const options = (...labels: [string, string][]) => labels.map(([id, label]) => ({ id, label, source_refs: [] }));
+
+  it("shows the recorded answer and no buttons once answered", () => {
+    render([
+      msg({
+        id: "c",
+        type: "task_confirmation",
+        content: "Create task “Gym”?",
+        options: options(["y", "Yes"], ["n", "No"]),
+        resolved_at: "2026-12-01T09:05:00Z",
+        resolved_option_id: "y",
+      }),
+    ]);
+    expect(screen.getByLabelText(/^You, 9:05: Yes$/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Reply:/ })).not.toBeInTheDocument();
+  });
+
+  it("lets several items be ticked and sent, with no text box", async () => {
+    serveChat({ messages: [] });
+    render([
+      msg({
+        id: "d",
+        type: "task_confirmation",
+        content: "Which tasks should I delete?",
+        payload: { multiselect: true },
+        options: options(["1", "Gym shoes"], ["2", "Gym fees"], ["0", "Keep them all"]),
+      }),
+    ]);
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reply: Gym shoes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reply: Gym fees" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(sentBodies("POST /feed/d/response").at(-1)).toEqual({ option_ids: ["1", "2"] }));
+  });
+});

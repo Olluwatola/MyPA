@@ -3,6 +3,7 @@ field the user set by hand (sticky flags), never touches a soft-deleted task or 
 the create path writes a goal's date as `target_date` and a task's accepted AI goal link."""
 
 from datetime import date
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -155,9 +156,9 @@ class TestCreateItem:
             patch(f"{MODULE}.crud_goals") as mock_goals,
             patch(f"{MODULE}.crud_notion_block_link") as mock_links,
         ):
-            mock_goals.create = AsyncMock(return_value={"id": uuid7()})
+            mock_goals.create = AsyncMock(return_value=SimpleNamespace(id=uuid7()))
             mock_links.create = AsyncMock()
-            await _create_item(mock_db, uuid7(), "block-1", uuid7(), action)
+            await _create_item(mock_db, uuid7(), "block-1", "page-1", uuid7(), action)
 
         created = mock_goals.create.call_args.kwargs["object"]
         assert created.target_date == date(2027, 4, 1)
@@ -173,8 +174,8 @@ class TestCreateItem:
             patch(f"{MODULE}.crud_tasks") as mock_tasks,
             patch(f"{MODULE}.crud_notion_block_link", MagicMock(create=AsyncMock())),
         ):
-            mock_tasks.create = AsyncMock(return_value={"id": uuid7()})
-            await _create_item(mock_db, uuid7(), "block-1", uuid7(), action)
+            mock_tasks.create = AsyncMock(return_value=SimpleNamespace(id=uuid7()))
+            await _create_item(mock_db, uuid7(), "block-1", "page-1", uuid7(), action)
 
         created = mock_tasks.create.call_args.kwargs["object"]
         assert created.goal_id == goal_id

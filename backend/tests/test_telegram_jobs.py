@@ -72,7 +72,7 @@ class TestProcessTelegramMessage:
 
             await jobs.process_telegram_message(ctx, str(user_id), 42, "hello there")
 
-        mock_cache.client.set.assert_called_once_with("telegram_processing_lock:42", "1", nx=True, ex=30)
+        mock_cache.client.set.assert_called_once_with("telegram_processing_lock:42", "1", nx=True, ex=600)
         mock_cache.client.delete.assert_called_once_with("telegram_processing_lock:42")
 
         # Routed via the resolver; the `send` transition fired with the link id.
@@ -362,7 +362,9 @@ class TestTypedBriefingPick:
             ),
             patch(f"{MODULE}.on_user_sent", new=AsyncMock()),
             patch(f"{MODULE}.generate_chat_reply", new=AsyncMock(return_value=reply)),
-            patch(f"{MODULE}.apply_typed_pick", new=AsyncMock(side_effect=apply_side_effect)) as mock_apply,
+            patch(
+                f"{MODULE}.apply_typed_pick", new=AsyncMock(side_effect=apply_side_effect, return_value=None)
+            ) as mock_apply,
         ):
             mock_conv.create = AsyncMock()
             mock_users.get = AsyncMock(return_value={"id": user_id, "timezone": "UTC"})
@@ -420,7 +422,7 @@ def _awaiting_run(user_id, conversation_id, tool="create_task") -> dict:
         "user_id": user_id,
         "conversation_id": conversation_id,
         "status": "awaiting_confirmation",
-        "state": {"remaining_calls": [{"name": tool}]},
+        "state": {"remaining_calls": [{"name": tool, "arguments": {}}]},
     }
 
 
@@ -428,11 +430,17 @@ class TestAgentConfirm:
     @pytest.mark.asyncio
     async def test_confirm_tap_answers_and_enqueues_the_resume_job(self):
         run_id = uuid7()
-        with patch(f"{MODULE}.telegram_answer_callback_query", new=AsyncMock()) as answer:
+        with (
+            patch(f"{MODULE}.telegram_answer_callback_query", new=AsyncMock()) as answer,
+            patch(f"{MODULE}.local_session", new=fake_local_session(AsyncMock())),
+            patch(f"{MODULE}.answer_confirmation", new=AsyncMock(return_value="accepted")) as confirm,
+        ):
             redis = AsyncMock()
             await jobs.process_telegram_callback({"redis": redis}, str(uuid7()), 42, "cq-1", f"agr:{run_id}:y")
-        answer.assert_awaited_once()
-        redis.enqueue_job.assert_awaited_once_with("resume_agent_run", ANY, 42, str(run_id), "y")
+        answer.assert_awaited_once_with("cq-1", "On it…")
+        assert confirm.await_args.args[2] == run_id
+        assert confirm.await_args.kwargs["option_id"] == "y"
+        assert confirm.await_args.kwargs["chat_id"] == 42
 
     @pytest.mark.asyncio
     async def test_malformed_confirm_is_just_answered(self):
@@ -443,19 +451,26 @@ class TestAgentConfirm:
         redis.enqueue_job.assert_not_awaited()
 
     async def _resume(self, decision, outcome, mock_db, run=None):
-        run = run or _awaiting_run(uuid7(), uuid7())
+        run = run or _awaiting_run(uuid7(), uuid7()) | {"status": "running"}
         with (
             patch(f"{MODULE}.local_session", new=fake_local_session(mock_db)),
             patch(f"{MODULE}.crud_agent_runs") as runs,
             patch(f"{MODULE}.crud_messages") as msgs,
             patch(f"{MODULE}.load_tool_grants", new=AsyncMock(return_value=frozenset())),
+            patch(f"{MODULE}.bind_turn_origin", new=AsyncMock()),
+            patch(f"{MODULE}.tools_for_chat", new=AsyncMock(return_value=[])),
+            patch(f"{MODULE}.today_message", new=AsyncMock(return_value=None)),
             patch(f"{MODULE}.resume_agent", new=AsyncMock(return_value=outcome)) as resume,
             patch(f"{MODULE}._grant_tool", new=AsyncMock()) as grant,
-            patch(f"{MODULE}.confirm_keyboard", return_value={"kb": 1}),
+            patch(f"{MODULE}.confirmation_keyboard", return_value={"kb": 1}),
+            patch(f"{MODULE}.post_confirmation", new=AsyncMock(return_value={"id": uuid7()})),
+            patch(f"{MODULE}.mark_handled", new=AsyncMock()),
+            patch(f"{MODULE}.publish_message", new=AsyncMock()),
             patch(f"{MODULE}.record_agent_decision", new=AsyncMock()),
         ):
             runs.get = AsyncMock(return_value=run)
             runs.update = AsyncMock()
+            runs.create = AsyncMock(return_value={"id": uuid7()})
             msgs.create = AsyncMock()
             redis = AsyncMock()
             await jobs.resume_agent_run({"redis": redis}, str(run["user_id"]), 42, str(run["id"]), decision)
@@ -486,13 +501,15 @@ class TestAgentConfirm:
     async def test_suspending_again_re_persists_and_sends_a_new_keyboard(self, mock_db):
         again = AgentSuspended(tool_name="create_goal", arguments={}, label="Create goal?", state={"y": 2})
         runs, msgs, _, _, redis = await self._resume("y", again, mock_db)
-        assert runs.update.call_args_list[-1].kwargs["object"] == {"status": "awaiting_confirmation", "state": {"y": 2}}
-        assert msgs.create.call_args.kwargs["object"].content == "Create goal?"
+        # A new run, so a button from the first question can't approve this one.
+        assert runs.update.call_args_list[-1].kwargs["object"] == {"status": "done"}
+        assert runs.create.await_args.kwargs["object"].state == {"y": 2}
+        msgs.create.assert_not_awaited()
         redis.enqueue_job.assert_awaited_once_with("send_telegram_message", 42, "Create goal?", {"kb": 1})
 
     @pytest.mark.asyncio
     async def test_already_resolved_run_is_a_noop(self, mock_db):
-        run = _awaiting_run(uuid7(), uuid7()) | {"status": "running"}
+        run = _awaiting_run(uuid7(), uuid7()) | {"status": "done"}
         _, msgs, resume, _, redis = await self._resume("y", AgentResult(text="x", steps=1), mock_db, run=run)
         resume.assert_not_awaited()
         msgs.create.assert_not_awaited()

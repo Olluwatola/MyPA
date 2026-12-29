@@ -56,7 +56,7 @@ class TestGenerateConversationReply:
         get_kwargs = mock_crud.get_multi.call_args.kwargs
         assert get_kwargs["conversation_id"] == conversation_id
         assert get_kwargs["user_id"] == user_id
-        assert get_kwargs["type"] == "text"
+        assert get_kwargs["type__in"] == ["text", "task_confirmation"]
         assert get_kwargs["sort_columns"] == "seq"
 
         call_kwargs = mock_llm_service.complete.call_args.kwargs
@@ -64,7 +64,8 @@ class TestGenerateConversationReply:
 
         messages = call_kwargs["messages"]
         assert messages[0].role == "system"
-        history = messages[1:]
+        assert messages[1].content.startswith("Today is ")
+        history = messages[2:]
         assert [m.content for m in history] == [row["content"] for row in reversed(rows)]
         assert history[-1].content == "latest turn is most recent"
         assert sum(1 for m in history if m.content == "latest turn is most recent") == 1
@@ -95,9 +96,9 @@ class TestGenerateConversationReply:
 
         messages = mock_llm_service.complete.call_args.kwargs["messages"]
         assert messages[0].role == "system"
-        assert messages[1].role == "system"
-        assert "user prefers concise replies" in messages[1].content
-        assert messages[2].content == "hello"  # chronological history starts right after the memory block
+        assert messages[2].role == "system"
+        assert "user prefers concise replies" in messages[2].content
+        assert messages[3].content == "hello"  # chronological history starts right after the memory block
 
     @pytest.mark.asyncio
     async def test_open_goals_are_added_as_context(self, mock_db):
@@ -126,10 +127,10 @@ class TestGenerateConversationReply:
 
         mock_load.assert_awaited_once_with(mock_db, user_id)
         messages = mock_llm_service.complete.call_args.kwargs["messages"]
-        assert messages[1].role == "system"
-        assert "- Launch ClientPal (short term)" in messages[1].content
-        assert "- Read more" in messages[1].content
-        assert messages[2].content == "hello"
+        assert messages[2].role == "system"
+        assert "- Launch ClientPal (short term)" in messages[2].content
+        assert "- Read more" in messages[2].content
+        assert messages[3].content == "hello"
 
 
 def _todays_briefing(**overrides) -> dict:

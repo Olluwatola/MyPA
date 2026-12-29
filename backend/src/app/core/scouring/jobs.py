@@ -33,7 +33,9 @@ from ..briefing.inputs import _load_open_tasks
 from ..chat.routing import get_or_create_todays_conversation, on_conversation_selected
 from ..config import settings
 from ..db.database import local_session
+from ..hours import is_available, unavailable_spans
 from ..integrations.google_calendar import calendar_create_event, calendar_list_events
+from ..integrations.google_scopes import has_scope
 from ..integrations.token_refresh import get_valid_access_token
 from ..logger import logging
 from ..notifications.preferences import telegram_type_enabled
@@ -80,7 +82,8 @@ async def run_scouring_scan(ctx: dict[str, Any], user_id: str) -> None:
     now = datetime.now(UTC)
     async with local_session() as db:
         user = await crud_users.get(db=db, id=user_uuid)
-        if not user or not user["scouring_enabled"]:
+        # Suggestions are for free time, so none go out while the user is asleep or at work.
+        if not user or not user["scouring_enabled"] or not is_available(user, now):
             return
         connection = await crud_integration_connections.get(
             db=db, user_id=user_uuid, type="calendar", provider="google", revoked_at=None
@@ -100,7 +103,13 @@ async def run_scouring_scan(ctx: dict[str, Any], user_id: str) -> None:
         # have a stable end across ticks, so the dedupe key doesn't drift as `now` advances.
         gaps = [
             gap
-            for gap in free_time_gaps(events, now, window_end, settings.SCOURING_MIN_GAP_MINUTES)
+            for gap in free_time_gaps(
+                events,
+                now,
+                window_end,
+                settings.SCOURING_MIN_GAP_MINUTES,
+                unavailable_spans(user, now, window_end),
+            )
             if gap[1] < window_end
         ]
         gap = await _first_unsuggested_gap(db, user_uuid, gaps)
@@ -203,6 +212,29 @@ async def _deliver_scouring_to_telegram(
     await redis.enqueue_job("send_telegram_message", link["telegram_chat_id"], row["content"], keyboard)
 
 
+RECONNECT_REPLY = "I couldn't add that to your calendar: please reconnect Google in Settings, then pick again."
+
+
+async def _say_reconnect(db: AsyncSession, ctx: dict[str, Any], message: Mapping[str, Any]) -> None:
+    published = await crud_messages.create(
+        db=db,
+        object=MessageCreateInternal(
+            user_id=message["user_id"],
+            conversation_id=message["conversation_id"],
+            role="assistant",
+            type="text",
+            channel="in_app",
+            content=RECONNECT_REPLY,
+        ),
+        schema_to_select=MessageRead,
+    )
+    if cache.client is not None:
+        await publish_message(cache.client, message["user_id"], published)
+    link = await crud_telegram_link.get(db=db, user_id=message["user_id"])
+    if link:  # the choice may have been tapped there
+        await ctx["redis"].enqueue_job("send_telegram_message", link["telegram_chat_id"], RECONNECT_REPLY, None)
+
+
 async def apply_scouring_choice(ctx: dict[str, Any], message_id: str) -> None:
     """A task option was accepted: create the calendar event for the gap and link it to the task
     (PRD §5.8.6 — does NOT mark the task done). Idempotent: skips if the task already has a
@@ -227,11 +259,15 @@ async def apply_scouring_choice(ctx: dict[str, Any], message_id: str) -> None:
             logger.warning(f"Scouring choice for message {message_id}: no calendar connection; can't create the event.")
             return
 
+        # At most an hour, from now if the gap has already started.
+        start = max(datetime.fromisoformat(payload["gap_start"]), datetime.now(UTC))
+        end = min(datetime.fromisoformat(payload["gap_end"]), start + timedelta(hours=1))
+        if end <= start:
+            logger.info(f"Scouring choice for message {message_id}: the free time has passed.")
+            return
+        if not has_scope(connection, "calendar.events"):
+            await _say_reconnect(db, ctx, message)
+            return
         access_token = await get_valid_access_token(db, connection)
-        event_id = await calendar_create_event(
-            access_token,
-            datetime.fromisoformat(payload["gap_start"]),
-            datetime.fromisoformat(payload["gap_end"]),
-            task["title"],
-        )
+        event_id = await calendar_create_event(access_token, start, end, task["title"])
         await crud_tasks.update(db=db, object={"scheduled_event_id": event_id}, id=task["id"], is_deleted=False)

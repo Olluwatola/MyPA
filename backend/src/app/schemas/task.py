@@ -1,10 +1,11 @@
 import uuid as uuid_pkg
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..core.schemas import PersistentDeletion, TimestampSchema, UUIDSchema
+from .item_origin import ItemOrigin
 
 Urgency = Literal["low", "medium", "high"]
 EffortLevel = Literal["deep_focus", "light_focus", "passive"]
@@ -36,6 +37,7 @@ class Task(TimestampSchema, TaskBase, UUIDSchema, PersistentDeletion):
     description_manually_set: bool = False
     goal_id: uuid_pkg.UUID | None = None
     goal_id_manually_set: bool = False
+    origin: ItemOrigin | None = None
 
 
 class TaskRead(BaseModel):
@@ -62,6 +64,7 @@ class TaskRead(BaseModel):
     urgency_manually_set: bool = False
     effort_level_manually_set: bool = False
     goal_id_manually_set: bool = False
+    origin: ItemOrigin | None = None  # where it came from (1.17); null for manual tasks
 
 
 class TaskCreate(BaseModel):
@@ -89,6 +92,7 @@ class TaskCreateInternal(TaskBase):
     effort_level_manually_set: bool = False
     goal_id: uuid_pkg.UUID | None = None
     goal_id_manually_set: bool = False
+    origin: dict[str, Any] | None = None  # ItemOrigin.as_json()
 
 
 class TaskUpdate(BaseModel):

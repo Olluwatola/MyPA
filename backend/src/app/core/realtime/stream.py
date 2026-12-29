@@ -27,6 +27,7 @@ STREAM_CHANNEL_PREFIX = "mypa:stream"
 AGENT_STEP_PHRASES = {
     "search_tasks": "Checking your tasks",
     "list_goals": "Reviewing your goals",
+    "get_item_origin": "Tracing where that came from",
     "search_memory": "Searching what I remember",
     "read_calendar": "Checking your calendar",
     "simulate_schedule": "Checking for conflicts",
@@ -37,7 +38,7 @@ AGENT_STEP_PHRASES = {
     "link_task_to_goal": "Linking a task to a goal",
     "ask_user": "Asking you something",
     "read_notion_clarification": "Reading the Notion block",
-    "link_notion_block_to_goal": "Filing the Notion block",
+    "settle_notion_block": "Filing the Notion block",
 }
 
 

@@ -3,6 +3,7 @@ required scenarios (unchanged timestamp, minor fingerprint delta, real change) p
 confirmed one-call-per-changed-block override (never batched)."""
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -11,6 +12,7 @@ from uuid6 import uuid7
 from src.app.core.notion.client import NotionBlock
 from src.app.core.notion.edit_gate import process_changed_block
 from src.app.core.notion.simhash import compute_simhash
+from src.app.core.privacy.redact import Redactor
 from src.app.crud.crud_tasks import crud_tasks
 from src.app.schemas.notion_classification import (
     NotionAnchoredClassificationResult,
@@ -21,6 +23,7 @@ from src.app.schemas.notion_classification import (
 
 MODULE = "src.app.core.notion.edit_gate"
 PERSISTENCE = "src.app.core.notion.persistence"
+PAGE = ("page text", Redactor())
 
 
 def _block(block_id: str, text: str, edited_at: datetime, block_type: str = "paragraph") -> NotionBlock:
@@ -55,7 +58,7 @@ class TestUnchangedTimestamp:
             mock_sync.get = AsyncMock(return_value=existing_sync)
             mock_sync.update = AsyncMock()
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], *PAGE)
 
         mock_classify.assert_not_called()
         mock_sync.update.assert_not_called()
@@ -81,7 +84,7 @@ class TestMinorFingerprintDelta:
             mock_sync.get = AsyncMock(return_value=existing_sync)
             mock_sync.update = AsyncMock()
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], *PAGE)
 
         mock_classify.assert_not_called()
         mock_sync.update.assert_called_once()
@@ -114,7 +117,7 @@ class TestRealChange:
             mock_sync.update = AsyncMock()
             mock_link.get_multi = AsyncMock(return_value={"data": []})
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], *PAGE)
 
         mock_classify.assert_called_once()
         mock_persist.assert_called_once()
@@ -139,11 +142,11 @@ class TestMultiBlockEditEvent:
             patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()),
         ):
             mock_sync.get = AsyncMock(return_value=None)  # never seen before -> always classify
-            mock_sync.create = AsyncMock(return_value={"id": uuid7()})
+            mock_sync.create = AsyncMock(return_value=SimpleNamespace(id=uuid7()))
             mock_link.get_multi = AsyncMock(return_value={"data": []})
 
             for block in blocks:
-                await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", block.id, blocks, "page text")
+                await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", block.id, blocks, *PAGE)
 
         assert mock_classify.call_count == 2
 
@@ -186,7 +189,7 @@ class TestAnchoredWithDeletedTask:
             mock_link.get_multi = AsyncMock(return_value={"data": links})
             mock_tasks.get = AsyncMock(return_value=deleted_task)
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], *PAGE)
 
         mock_fresh.assert_not_called()
         assert "is_deleted" not in mock_tasks.get.call_args.kwargs
@@ -240,7 +243,7 @@ class TestAnchoredWithDeletedTask:
             mock_db.commit = AsyncMock()
             mock_db.rollback = AsyncMock()
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], *PAGE)
 
         mock_update.assert_not_called()
         mock_create.assert_not_called()
@@ -276,7 +279,7 @@ class TestAnchoredWithDeletedGoal:
             mock_link.get_multi = AsyncMock(return_value={"data": links})
             mock_goals.get = AsyncMock(return_value=deleted_goal)
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], *PAGE)
 
         mock_fresh.assert_not_called()
         assert "is_deleted" not in mock_goals.get.call_args.kwargs
@@ -331,7 +334,7 @@ class TestAnchoredWithDeletedGoal:
             mock_db.commit = AsyncMock()
             mock_db.rollback = AsyncMock()
 
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], *PAGE)
 
         mock_update.assert_not_called()
         mock_create.assert_not_called()
@@ -356,9 +359,9 @@ class TestNotionTaskGoalLink:
             patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()) as mock_persist,
         ):
             mock_sync.get = AsyncMock(return_value=None)
-            mock_sync.create = AsyncMock(return_value={"id": uuid7()})
+            mock_sync.create = AsyncMock(return_value=SimpleNamespace(id=uuid7()))
             mock_link.get_multi = AsyncMock(return_value={"data": []})
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], *PAGE)
         return mock_persist.call_args.args[5], mock_classify
 
     @pytest.mark.asyncio
@@ -404,9 +407,9 @@ class TestClassificationAudit:
             patch(f"{MODULE}.record_notion_classification_decision", new=AsyncMock()) as mock_record,
         ):
             mock_sync.get = AsyncMock(return_value=None)
-            mock_sync.create = AsyncMock(return_value={"id": uuid7()})
+            mock_sync.create = AsyncMock(return_value=SimpleNamespace(id=uuid7()))
             mock_link.get_multi = AsyncMock(return_value={"data": []})  # no existing links -> fresh path
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], *PAGE)
 
         mock_record.assert_awaited_once()
         assert mock_record.await_args.kwargs["mode"] == "fresh"
@@ -426,10 +429,10 @@ class TestClassificationAudit:
             patch(f"{MODULE}.record_notion_classification_decision", new=AsyncMock()) as mock_record,
         ):
             mock_sync.get = AsyncMock(return_value=None)
-            mock_sync.create = AsyncMock(return_value={"id": uuid7()})
+            mock_sync.create = AsyncMock(return_value=SimpleNamespace(id=uuid7()))
             mock_link.get_multi = AsyncMock(return_value={"data": [{"item_id": uuid7(), "item_type": "task"}]})
             mock_tasks.get = AsyncMock(return_value=None)  # existing item gone -> empty existing_items prompt
-            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], "page text")
+            await process_changed_block(mock_db, AsyncMock(), uuid7(), "page-1", "block-1", [block], *PAGE)
 
         mock_record.assert_awaited_once()
         assert mock_record.await_args.kwargs["mode"] == "anchored"

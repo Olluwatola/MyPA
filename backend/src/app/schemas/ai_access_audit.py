@@ -13,6 +13,7 @@ class AiAccessAuditCreateInternal(BaseModel):
     source_type: str
     source_id: uuid_pkg.UUID | None = None
     purpose: str
+    source_ref: str | None = None
 
 
 class AiAccessAuditDelete(BaseModel):

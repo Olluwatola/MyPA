@@ -14,31 +14,44 @@ from ...crud.crud_ai_access_audits import crud_ai_access_audits
 from ...crud.crud_ai_decision_logs import crud_ai_decision_logs
 from ...crud.crud_integration_connections import crud_integration_connections
 from ...crud.crud_memory_extraction_records import crud_memory_extraction_records
+from ...crud.crud_users import crud_users
 from ...models.integration_connection import IntegrationConnection
 from ...models.user import User
 from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
 from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
 from ...schemas.goal import SuggestedGoal
+from ...schemas.item_origin import ItemOrigin
 from ..config import settings
 from ..crypto import encrypt_token
 from ..db.database import local_session
 from ..goals.context import load_open_goals
 from ..goals.onboarding import classify_goal_suggestions
-from ..llm.extraction import run_memory_extraction_pipeline
+from ..llm.extraction import EXTRACTION_PROMPT_VERSION, ExtractionOutcome, run_memory_extraction_pipeline
 from ..llm.onboarding_synthesis import ONBOARDING_SYNTHESIS_PROMPT_VERSION, synthesize_onboarding_goals
+from ..llm.service import BudgetExceededError
 from ..logger import logging
 from .dedup import is_item_unchanged, mark_item_synced
 from .gmail import (
     EMAIL_INGESTION_QUERY,
     GmailHistoryExpiredError,
+    Recipients,
     gmail_get_message,
     gmail_list_history,
     gmail_list_messages,
+    gmail_message_origin,
+    gmail_recipients,
+    gmail_sent_at,
     gmail_watch,
     message_matches_ingestion_labels,
     parse_gmail_message,
 )
-from .google_calendar import calendar_list_events, calendar_watch, parse_calendar_event
+from .google_calendar import (
+    calendar_event_origin,
+    calendar_list_events,
+    calendar_updated_at,
+    calendar_watch,
+    parse_calendar_event,
+)
 from .pubsub import ack_messages, pull_messages
 from .token_refresh import get_valid_access_token
 
@@ -87,6 +100,66 @@ _CONNECTION_FIELDS = (
 )
 
 
+async def _extract_item(
+    db: Any,
+    user_id: uuid_pkg.UUID,
+    source_type: str,
+    external_ref: str | None,
+    content: str,
+    *,
+    embed: bool,
+    origin: ItemOrigin,
+    sent_at: datetime | None = None,
+    recipients: Recipients | None = None,
+) -> ExtractionOutcome:
+    """The pipeline for one email or event, with its two audit rows: what was read and what was
+    done. Ids and counts only."""
+    await crud_ai_access_audits.create(
+        db=db,
+        object=AiAccessAuditCreateInternal(
+            user_id=user_id,
+            actor="extraction",
+            source_type=source_type,
+            source_ref=external_ref,
+            purpose="memory_extraction",
+        ),
+    )
+    outcome = await run_memory_extraction_pipeline(
+        db=db,
+        user_id=user_id,
+        source_type=source_type,
+        source_channel=None,
+        content=content,
+        embed=embed,
+        origin=origin,
+        sent_at=sent_at,
+        recipients=recipients,
+    )
+    await crud_ai_decision_logs.create(
+        db=db,
+        object=AiDecisionLogCreateInternal(
+            user_id=user_id,
+            conversation_id=None,
+            prompt_version=EXTRACTION_PROMPT_VERSION,
+            steps=1,
+            verified=False,
+            tools=[
+                {
+                    "engine": "extraction",
+                    "source": source_type,
+                    "record_ids": [str(record["id"]) for record in outcome.records],
+                    **outcome.audit_counts(),
+                }
+            ],
+        ),
+    )
+    return outcome
+
+
+def _first_record_id(outcome: ExtractionOutcome) -> uuid_pkg.UUID | None:
+    return outcome.records[0]["id"] if outcome.records else None
+
+
 async def pull_gmail_pubsub_notifications(ctx: dict[str, Any]) -> None:
     """Cron, every 15s. Pulls up to 20 Pub/Sub messages, matches each notification's
     `emailAddress` to a connection, enqueues `process_gmail_notification` per match.
@@ -98,6 +171,8 @@ async def pull_gmail_pubsub_notifications(ctx: dict[str, Any]) -> None:
     `_job_id` passed to `enqueue_job` below is defense-in-depth on top of that: even a
     redelivered duplicate in the remaining narrow window is a safe no-op at the ARQ layer,
     since a job with that ID is already in-flight or its result is still cached."""
+    if not settings.GOOGLE_PUBSUB_SUBSCRIPTION:
+        return
     messages = await pull_messages(max_messages=20)
     if not messages:
         return
@@ -175,16 +250,19 @@ async def process_gmail_notification(ctx: dict[str, Any], connection_id: str, ne
                 if unchanged:
                     continue
 
-                record = await run_memory_extraction_pipeline(
-                    db=db,
-                    user_id=connection["user_id"],
-                    source_type="email",
-                    source_channel=None,
-                    content=content,
+                outcome = await _extract_item(
+                    db,
+                    connection["user_id"],
+                    "email",
+                    message_id,
+                    content,
                     embed=True,
+                    origin=gmail_message_origin(message),
+                    sent_at=gmail_sent_at(message),
+                    recipients=gmail_recipients(message, connection["external_account_identifier"]),
                 )
                 await mark_item_synced(
-                    db, connection["user_id"], "email", message_id, content, record["id"], existing_row
+                    db, connection["user_id"], "email", message_id, content, _first_record_id(outcome), existing_row
                 )
 
             # A plain dict, not a schema instance — see token_refresh.py's comment on why
@@ -194,6 +272,9 @@ async def process_gmail_notification(ctx: dict[str, Any], connection_id: str, ne
                 object={"history_id": new_history_id},
                 id=connection["id"],
             )
+        except BudgetExceededError:
+            # history_id stays put, so the next notification reads from there.
+            logger.info(f"Daily token cap reached; Gmail ingestion deferred for connection {connection_id}.")
         except Exception as exc:
             logger.exception(f"process_gmail_notification failed for connection {connection_id}")
             raise Retry(defer=_retry_delay_seconds(ctx.get("job_try", 1))) from exc
@@ -238,18 +319,29 @@ async def process_calendar_webhook(ctx: dict[str, Any], connection_id: str) -> N
                     if unchanged:
                         continue
 
-                record = await run_memory_extraction_pipeline(
-                    db=db,
-                    user_id=connection["user_id"],
-                    source_type="calendar",
-                    source_channel=None,
-                    content=content,
+                outcome = await _extract_item(
+                    db,
+                    connection["user_id"],
+                    "calendar",
+                    event_id,
+                    content,
                     embed=False,
+                    origin=calendar_event_origin(event),
+                    sent_at=calendar_updated_at(event),
                 )
                 if event_id is not None:
                     await mark_item_synced(
-                        db, connection["user_id"], "calendar", event_id, content, record["id"], existing_row
+                        db,
+                        connection["user_id"],
+                        "calendar",
+                        event_id,
+                        content,
+                        _first_record_id(outcome),
+                        existing_row,
                     )
+        except BudgetExceededError:
+            # The next ping re-reads the whole window.
+            logger.info(f"Daily token cap reached; calendar ingestion deferred for connection {connection_id}.")
         except Exception as exc:
             logger.exception(f"process_calendar_webhook failed for connection {connection_id}")
             raise Retry(defer=_retry_delay_seconds(ctx.get("job_try", 1))) from exc
@@ -266,6 +358,8 @@ async def _recover_synced_summary(db: Any, source_label: str, existing_row: dict
     `summary`. Returns None (nothing to append) only in the unreachable-in-practice case
     where that record has since been deleted out from under a live memory_record_id."""
     memory_record_id = existing_row["memory_record_id"]
+    if memory_record_id is None:  # synced, but there was nothing worth keeping
+        return None
     record = await crud_memory_extraction_records.get(db=db, id=memory_record_id)
     if not record:
         logger.warning(f"ingestion_sync row references missing memory_extraction_record {memory_record_id}")
@@ -329,11 +423,23 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
                             if recovered:
                                 summaries.append(recovered)
                         continue
-                    record = await run_memory_extraction_pipeline(
-                        db=db, user_id=user_uuid, source_type="email", source_channel=None, content=content, embed=True
+                    outcome = await _extract_item(
+                        db,
+                        user_uuid,
+                        "email",
+                        message_id,
+                        content,
+                        embed=True,
+                        origin=gmail_message_origin(message),
+                        sent_at=gmail_sent_at(message),
+                        recipients=gmail_recipients(message, email_connection["external_account_identifier"]),
                     )
-                    summaries.append(("email", record["summary"]))
-                    await mark_item_synced(db, user_uuid, "email", message_id, content, record["id"], existing_row)
+                    summaries.extend(("email", record["summary"]) for record in outcome.records)
+                    await mark_item_synced(
+                        db, user_uuid, "email", message_id, content, _first_record_id(outcome), existing_row
+                    )
+                except BudgetExceededError:
+                    raise  # stop the run rather than skip the rest one by one
                 except Exception:
                     logger.exception(f"Onboarding ingestion: failed on Gmail message {message_id} for user {user_id}")
                     continue
@@ -373,19 +479,25 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
                                     summaries.append(recovered)
                             continue
 
-                    record = await run_memory_extraction_pipeline(
-                        db=db,
-                        user_id=user_uuid,
-                        source_type="calendar",
-                        source_channel=None,
-                        content=content,
+                    outcome = await _extract_item(
+                        db,
+                        user_uuid,
+                        "calendar",
+                        event_id,
+                        content,
                         # Embed onboarding calendar summaries (1.10.9 / N-19) so synthesis can cluster
                         # them alongside the already-embedded email summaries.
                         embed=True,
+                        origin=calendar_event_origin(event),
+                        sent_at=calendar_updated_at(event),
                     )
-                    summaries.append(("calendar", record["summary"]))
+                    summaries.extend(("calendar", record["summary"]) for record in outcome.records)
                     if event_id is not None:
-                        await mark_item_synced(db, user_uuid, "calendar", event_id, content, record["id"], existing_row)
+                        await mark_item_synced(
+                            db, user_uuid, "calendar", event_id, content, _first_record_id(outcome), existing_row
+                        )
+                except BudgetExceededError:
+                    raise
                 except Exception:
                     logger.exception(f"Onboarding ingestion: failed on calendar event {event_id} for user {user_id}")
                     continue
@@ -393,8 +505,10 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
             suggested_goals: list[dict[str, Any]] = []
             if summaries:
                 open_goals = await load_open_goals(db, user_uuid)
+                user = await crud_users.get(db=db, id=user_uuid)
+                own_name = f"{user.get('first_name') or ''} {user.get('last_name') or ''}".strip() if user else None
                 suggestions, cluster_calls, cluster_count = await synthesize_onboarding_goals(
-                    user_uuid, summaries, open_goals
+                    user_uuid, summaries, open_goals, own_name
                 )
                 # Confident email goals were already auto-created above (through the extraction
                 # pipeline). Classify each candidate against existing goals: a near-dup of an open
@@ -406,6 +520,10 @@ async def run_onboarding_ingestion(ctx: dict[str, Any], user_id: str) -> None:
             await _write_onboarding_result_if_pending(
                 db, user_uuid, {"onboarding_status": "ready", "onboarding_suggested_goals": suggested_goals}
             )
+        except BudgetExceededError:
+            # Retrying today cannot help. What was synced stays synced; the resume path finishes it.
+            logger.info(f"Daily token cap reached; onboarding ingestion stopped for user {user_id}.")
+            await _write_onboarding_result_if_pending(db, user_uuid, {"onboarding_status": "not_started"})
         except Exception as exc:
             job_try = ctx.get("job_try", 1)
             if job_try < ONBOARDING_MAX_TRIES:
@@ -507,11 +625,11 @@ async def _renew_one_watch(db: Any, connection: dict[str, Any]) -> None:
     if connection["type"] == "email":
         response = await gmail_watch(access_token, settings.GOOGLE_PUBSUB_TOPIC)
         expires_at = datetime.fromtimestamp(int(response["expiration"]) / 1000, tz=UTC)
-        await crud_integration_connections.update(
-            db=db,
-            object={"history_id": str(response["historyId"]), "watch_expires_at": expires_at},
-            id=connection["id"],
-        )
+        values: dict[str, Any] = {"watch_expires_at": expires_at}
+        # A renewal must not move an existing position: mail not yet processed would be skipped.
+        if not connection["history_id"]:
+            values["history_id"] = str(response["historyId"])
+        await crud_integration_connections.update(db=db, object=values, id=connection["id"])
     else:  # calendar
         channel_id = str(uuid_pkg.uuid4())
         channel_token_plain = str(uuid_pkg.uuid4())

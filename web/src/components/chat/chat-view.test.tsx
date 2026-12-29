@@ -51,7 +51,7 @@ describe("ChatView", () => {
     render("c=c-old");
     expect(await screen.findByText("In old")).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: /Recent chat/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Recent chat/ }));
     await waitFor(() => expect(navigation.search).toContain("c=c-new"));
     expect(await screen.findByText("In recent")).toBeInTheDocument();
   });
@@ -118,5 +118,31 @@ describe("ChatView", () => {
     );
     render();
     expect(await screen.findByText(/Gmail disconnected/)).toBeInTheDocument();
+  });
+
+  it("deletes a conversation only after the confirm box, and leaves it when the open one goes", async () => {
+    const deleted: string[] = [];
+    serveChat({
+      conversations: [makeConversation({ id: "c-new", title: "Recent chat", last_activity_at: newer })],
+      messages: [makeMessage({ seq: 1, conversation_id: "c-new", content: "In recent" })],
+    });
+    server.use(
+      http.delete(`${API}/conversations/:id`, ({ params }) => {
+        deleted.push(String(params.id));
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    render("c=c-new");
+    const trash = await screen.findByRole("button", { name: "Delete conversation: Recent chat" });
+
+    await userEvent.click(trash);
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(deleted).toEqual([]);
+    await waitFor(() => expect(trash).toHaveFocus());
+
+    await userEvent.click(trash);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete conversation" }));
+    await waitFor(() => expect(screen.queryByText("Recent chat")).not.toBeInTheDocument());
+    expect(deleted).toEqual(["c-new"]);
   });
 });

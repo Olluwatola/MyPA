@@ -2,7 +2,7 @@
 recording, the scan orchestration (save/audit/deliver + the skip paths), and apply (calendar event +
 task link, idempotent)."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -15,8 +15,12 @@ from src.app.core.scouring.picks import parse_scouring_callback, record_scouring
 JOBS = "src.app.core.scouring.jobs"
 PICKS = "src.app.core.scouring.picks"
 
-GAP_START = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
-GAP_END = datetime(2026, 12, 2, 11, 0, tzinfo=UTC)
+GAP_START = datetime(2030, 12, 2, 10, 0, tzinfo=UTC)
+GAP_END = datetime(2030, 12, 2, 11, 0, tzinfo=UTC)
+# Awake round the clock and never at work, so the scan tests don't depend on when they run.
+ALWAYS_AVAILABLE = {
+    "awake_start": time(0), "awake_end": time(0), "work_start": time(9), "work_end": time(17), "work_days": []
+}
 
 
 class _CM:
@@ -118,9 +122,9 @@ class TestRecordScouringPick:
 
 class TestRunScouringScan:
     async def _run(self, mock_db, *, user=None, connection=None, gap=(GAP_START, GAP_END), open_tasks=None):
-        user = user or {
+        user = (user or {
             "id": uuid7(), "scouring_enabled": True, "timezone": "UTC", "scouring_telegram_enabled": True
-        }
+        }) | ALWAYS_AVAILABLE
         row = {"conversation_id": uuid7(), "id": uuid7(), "options": [], "content": "x"}
         if open_tasks is None:
             open_tasks = [{"effort_level": "deep_focus", "urgency": "high", "id": uuid7(), "title": "Deep"}]
@@ -183,7 +187,7 @@ class TestApplyScouringChoice:
             },
         }
 
-    async def _apply(self, mock_db, message, task):
+    async def _apply(self, mock_db, message, task, scopes="https://www.googleapis.com/auth/calendar.events"):
         with (
             patch(f"{JOBS}.local_session", new=lambda: _CM(mock_db)),
             patch(f"{JOBS}.crud_messages") as msgs,
@@ -191,11 +195,14 @@ class TestApplyScouringChoice:
             patch(f"{JOBS}.crud_integration_connections") as conns,
             patch(f"{JOBS}.get_valid_access_token", new=AsyncMock(return_value="tok")),
             patch(f"{JOBS}.calendar_create_event", new=AsyncMock(return_value="evt-1")) as create,
+            patch(f"{JOBS}.crud_telegram_link") as links,
         ):
             msgs.get = AsyncMock(return_value=message)
             tasks.get = AsyncMock(return_value=task)
             tasks.update = AsyncMock()
-            conns.get = AsyncMock(return_value={"id": uuid7()})
+            conns.get = AsyncMock(return_value={"id": uuid7(), "scopes": scopes})
+            msgs.create = AsyncMock(return_value={})
+            links.get = AsyncMock(return_value=None)
             await jobs.apply_scouring_choice({}, str(message["id"]))
         return create, tasks
 
@@ -206,6 +213,23 @@ class TestApplyScouringChoice:
         create, tasks = await self._apply(mock_db, self._message(tid), task)
         assert create.call_args.args[1:] == (GAP_START, GAP_END, "Deep work")
         assert tasks.update.call_args.kwargs["object"] == {"scheduled_event_id": "evt-1"}
+
+    @pytest.mark.asyncio
+    async def test_a_long_gap_books_one_hour(self, mock_db):
+        tid = uuid7()
+        message = self._message(tid)
+        message["payload"]["gap_end"] = (GAP_START + timedelta(hours=4)).isoformat()
+        create, _ = await self._apply(mock_db, message, {"id": tid, "title": "x", "scheduled_event_id": None})
+        assert create.call_args.args[2] - create.call_args.args[1] == timedelta(hours=1)
+
+    @pytest.mark.asyncio
+    async def test_without_the_permission_it_asks_to_reconnect(self, mock_db):
+        tid = uuid7()
+        message = self._message(tid) | {"conversation_id": uuid7()}
+        task = {"id": tid, "title": "x", "scheduled_event_id": None}
+        create, tasks = await self._apply(mock_db, message, task, scopes="")
+        create.assert_not_called()
+        tasks.update.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_rest_choice_creates_nothing(self, mock_db):

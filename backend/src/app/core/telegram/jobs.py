@@ -14,28 +14,36 @@ from ...crud.crud_messages import crud_messages
 from ...crud.crud_telegram_link import crud_telegram_link
 from ...crud.crud_tool_grants import crud_tool_grants
 from ...crud.crud_users import crud_users
-from ...schemas.agent_run import AgentRunRead
+from ...schemas.agent_run import AgentRunCreateInternal, AgentRunRead
 from ...schemas.message import MessageChannel, MessageCreateInternal, MessageRead
 from ...schemas.tool_grant import ToolGrantCreateInternal
 from ..briefing.context import option_label
 from ..briefing.picks import CALLBACK_PREFIX, apply_typed_pick, parse_briefing_callback, record_briefing_pick
+from ..chat.deletion import conversation_exists
+from ..chat.jobs import FAILED_REPLY
 from ..chat.routing import on_user_sent, resolve_target_conversation
 from ..config import settings
 from ..db.database import local_session
 from ..feed.resolution import resolve_message
 from ..integrations.jobs import _retry_delay_seconds
 from ..llm.agent import AgentResult, AgentSuspended, resume_agent
-from ..llm.agent_tools import AGENT_TOOLS
+from ..llm.agent_notion_tools import tools_for_chat
+from ..llm.agent_tools import mark_handled
+from ..llm.approvals import answer_confirmation, answer_typed
 from ..llm.chat import (
     AGENT_CONFIRM_PREFIX,
     ASK_CALLBACK_PREFIX,
-    confirm_keyboard,
+    bind_turn_origin,
+    confirmation_keyboard,
     generate_chat_reply,
     load_tool_grants,
+    post_confirmation,
     post_interrupt,
     record_agent_decision,
+    today_message,
 )
 from ..llm.conversation import ConversationReply
+from ..llm.deadline import TIMEOUT_REPLY, TIMEOUTS, chat_deadline, log_timeout
 from ..llm.service import BudgetExceededError
 from ..logger import logging
 from ..memory.extraction_jobs import extraction_job_id
@@ -43,13 +51,17 @@ from ..realtime.stream import publish_message
 from ..scouring.picks import CALLBACK_PREFIX as SCOURING_CALLBACK_PREFIX
 from ..scouring.picks import parse_scouring_callback, record_scouring_pick
 from ..utils import cache
-from .client import telegram_answer_callback_query, telegram_send_message
+from .client import telegram_answer_callback_query, telegram_clear_buttons, telegram_send_message
 from .navigation import NAV_PREFIX, handle_nav_callback
 
 logger = logging.getLogger(__name__)
 
 PROCESSING_LOCK_PREFIX = "telegram_processing_lock"
-PROCESSING_LOCK_TTL_SECONDS = 30
+# Outlives the longest turn (the job timeout); the lock is released as soon as a turn ends.
+PROCESSING_LOCK_TTL_SECONDS = 600
+PROCESSING_RETRY_SECONDS = 5
+# Enough tries to wait out a whole turn, so a message sent meanwhile is never dropped.
+PROCESSING_MAX_TRIES = PROCESSING_LOCK_TTL_SECONDS // PROCESSING_RETRY_SECONDS + 5
 
 # Per-run accumulated multi-select interrupt choices (Feature 1.11), cleared on Done.
 ASK_SELECTION_PREFIX = "telegram_ask_selection"
@@ -63,7 +75,7 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
     context and risking replies landing out of order. The lock serializes processing per
     `chat_id`; a blocked attempt defers and retries rather than proceeding.
 
-    `max_tries=5` in core/worker.py exists ONLY to let that lock-contention retry actually
+    `PROCESSING_MAX_TRIES` in core/worker.py exists ONLY to let that lock-contention retry actually
     happen — it does not reopen the door to retrying a genuinely failed turn. The `Retry`
     below is the sole path that raises before any write happens, so it's always safe to
     retry. Anything that fails *after* the lock is held (the DB writes/LLM calls in the
@@ -76,7 +88,8 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
     lock_key = f"{PROCESSING_LOCK_PREFIX}:{chat_id}"
     acquired = await cache.client.set(lock_key, "1", nx=True, ex=PROCESSING_LOCK_TTL_SECONDS)
     if not acquired:
-        raise Retry(defer=2)
+        # shortcut: waiting messages are not strictly first-in; queue per chat if order ever matters.
+        raise Retry(defer=PROCESSING_RETRY_SECONDS)
 
     try:
         user_uuid = uuid_pkg.UUID(user_id)
@@ -143,26 +156,46 @@ async def process_telegram_message(ctx: dict[str, Any], user_id: str, chat_id: i
                     _defer_by=settings.CHAT_EXTRACTION_IDLE_SECONDS,
                 )
 
+            if await answer_typed(
+                db, user_uuid, conversation_id, text, channel="telegram", queue=ctx["redis"], chat_id=chat_id
+            ):
+                return  # the resumed run sends the reply
+
             try:
-                reply = await generate_chat_reply(db, user_uuid, conversation_id)
+                async with chat_deadline():
+                    reply = await generate_chat_reply(db, user_uuid, conversation_id)
             except BudgetExceededError:
                 # Daily token cap hit mid-turn (Feature 1.10.10.a). Reply with a fixed message —
                 # same fixed-reply-fallback shape as the briefing-pick catch below.
                 logger.info(f"User {user_id} hit the daily token cap; sending the fixed limit reply.")
                 reply = ConversationReply(text=DAILY_LIMIT_REPLY)
+            except TIMEOUTS:
+                logger.warning(f"Telegram reply for user {user_id} took too long.")
+                await db.rollback()
+                await log_timeout(db, user_uuid, conversation_id)
+                reply = ConversationReply(text=TIMEOUT_REPLY)
+            except Exception:
+                logger.exception(f"Telegram reply failed for user {user_id}; sending the fixed failure reply.")
+                await db.rollback()
+                reply = ConversationReply(text=FAILED_REPLY)
+            if not await conversation_exists(db, conversation_id):
+                return
             reply_text = reply.text
             if reply.briefing_pick is not None and reply.briefing is not None:
                 # A typed answer to today's briefing (decided 2026-10-07). The reply itself is
                 # the follow-up; a failed save must never stop the reply going out.
                 try:
-                    await apply_typed_pick(
-                        db,
-                        user,
-                        reply.briefing,
-                        reply.briefing_pick,
-                        user_text=text,
-                        channel="telegram",
-                    )
+                    async with chat_deadline():
+                        rule = await apply_typed_pick(
+                            db,
+                            user,
+                            reply.briefing,
+                            reply.briefing_pick,
+                            user_text=text,
+                            channel="telegram",
+                        )
+                    if rule:
+                        reply_text += f"\n\nSaved for future briefings: “{rule}” Say “forget that rule” to drop it."
                 except Exception:
                     logger.exception(f"Saving a typed briefing pick failed for user {user_id}; replying anyway.")
                     await db.rollback()
@@ -270,7 +303,7 @@ async def _handle_scouring_callback(user_id: str, callback_query_id: str, data: 
 
 
 async def process_telegram_callback(
-    ctx: dict[str, Any], user_id: str, chat_id: int, callback_query_id: str, data: str
+    ctx: dict[str, Any], user_id: str, chat_id: int, callback_query_id: str, data: str, message_id: int | None = None
 ) -> None:
     """Handles an inline-keyboard tap: a morning-briefing direction (Feature 1.10), a write-confirm
     (slice 5), or conversation navigation (1.10.5). Every callback is answered (clears the tap
@@ -288,6 +321,11 @@ async def process_telegram_callback(
         return
     if data.startswith(AGENT_CONFIRM_PREFIX):
         await _handle_agent_confirm(ctx, user_id, chat_id, callback_query_id, data)
+        if message_id is not None:
+            try:
+                await telegram_clear_buttons(chat_id, message_id)
+            except httpx.HTTPError:
+                logger.warning(f"Couldn't clear the buttons in chat {chat_id}.")
         return
     if data.startswith(NAV_PREFIX):
         await handle_nav_callback(ctx, user_id, chat_id, callback_query_id, data)
@@ -297,6 +335,13 @@ async def process_telegram_callback(
 
 
 AGENT_CONFIRM_TOASTS = {"y": "On it…", "a": "Always — on it…", "n": "Okay, skipping that."}
+
+
+CONFIRM_OUTCOME_TOASTS = {
+    "expired": "That request expired.",
+    "already_answered": "You already answered this one.",
+    "invalid": "That option isn't available.",
+}
 
 
 def _parse_agent_confirm(data: str) -> tuple[uuid_pkg.UUID, str] | None:
@@ -314,14 +359,24 @@ async def _handle_agent_confirm(
     ctx: dict[str, Any], user_id: str, chat_id: int, callback_query_id: str, data: str
 ) -> None:
     """A tap on a write-confirm keyboard. The resume runs the LLM loop (slow), so it is handed to
-    its own job rather than run inline on the callback — the tap is just acknowledged here."""
+    its own job rather than run inline on the callback — the tap only claims the run here."""
     parsed = _parse_agent_confirm(data)
     if parsed is None:
         await telegram_answer_callback_query(callback_query_id)
         return
     run_id, decision = parsed
-    await telegram_answer_callback_query(callback_query_id, AGENT_CONFIRM_TOASTS[decision])
-    await ctx["redis"].enqueue_job("resume_agent_run", user_id, chat_id, str(run_id), decision)
+    async with local_session() as db:
+        outcome = await answer_confirmation(
+            db,
+            uuid_pkg.UUID(user_id),
+            run_id,
+            option_id=decision,
+            channel="telegram",
+            queue=ctx["redis"],
+            chat_id=chat_id,
+        )
+    toast = AGENT_CONFIRM_TOASTS[decision] if outcome == "accepted" else CONFIRM_OUTCOME_TOASTS[outcome]
+    await telegram_answer_callback_query(callback_query_id, toast)
 
 
 def _parse_agent_ask(data: str) -> tuple[uuid_pkg.UUID, str] | None:
@@ -349,6 +404,10 @@ async def _handle_agent_ask(
     if rest.startswith("tog:") or rest == "done":
         await _handle_agent_ask_multi(ctx, user_id, chat_id, callback_query_id, run_id, rest)
         return
+    async with local_session() as db:
+        if await _newest_question(db, run_id) is None:  # the chat was deleted
+            await telegram_answer_callback_query(callback_query_id, CONFIRM_OUTCOME_TOASTS["expired"])
+            return
     await telegram_answer_callback_query(callback_query_id, "Got it…")
     await ctx["redis"].enqueue_job("resume_agent_ask", user_id, chat_id, str(run_id), [rest], None)
 
@@ -363,16 +422,30 @@ async def _handle_agent_ask_multi(
     Typing free text while pending answers it instead (process_telegram_message)."""
     assert cache.client is not None, "Redis cache client not initialized."
     sel_key = f"{ASK_SELECTION_PREFIX}:{run_id}"
+    async with local_session() as db:
+        message = await _newest_question(db, run_id)
     if rest == "done":
         selected = sorted(await cache.client.smembers(sel_key))
         await cache.client.delete(sel_key)
+        if message is not None and message["type"] == "task_confirmation":
+            async with local_session() as db:
+                outcome = await answer_confirmation(
+                    db,
+                    uuid_pkg.UUID(user_id),
+                    run_id,
+                    option_ids=selected,
+                    channel="telegram",
+                    queue=ctx["redis"],
+                    chat_id=chat_id,
+                )
+            toast = "Got it…" if outcome == "accepted" else CONFIRM_OUTCOME_TOASTS[outcome]
+            await telegram_answer_callback_query(callback_query_id, toast)
+            return
         await telegram_answer_callback_query(callback_query_id, "Got it…")
         await ctx["redis"].enqueue_job("resume_agent_ask", user_id, chat_id, str(run_id), selected, None)
         return
 
     option_id = rest.removeprefix("tog:")
-    async with local_session() as db:
-        message = await crud_messages.get(db=db, agent_run_id=run_id, type="interrupt", schema_to_select=MessageRead)
     if message is None or message["resolved_at"] is not None:
         await telegram_answer_callback_query(callback_query_id)
         return
@@ -398,34 +471,88 @@ async def _grant_tool(db: Any, user_id: uuid_pkg.UUID, tool_name: str) -> None:
         await crud_tool_grants.create(db=db, object=ToolGrantCreateInternal(user_id=user_id, tool_name=tool_name))
 
 
+RESUME_FAILED_REPLY = "Something went wrong after you approved. Check before asking again."
+
+
 async def resume_agent_run(
-    ctx: dict[str, Any], user_id: str, chat_id: int | None, run_id: str, decision: str
+    ctx: dict[str, Any], user_id: str, chat_id: int | None, run_id: str, decision: str,
+    picks: list[str] | None = None,
 ) -> None:
-    """Resume a suspended agent run after a confirm tap (plan §3.1). Loads the paused run,
-    executes or skips the pending write, and continues the loop — which either answers (store +
-    send), or suspends again on the next write (re-persist + a fresh confirm keyboard). Claiming
-    the run (`awaiting_confirmation` -> `running`) makes a double-tap a no-op."""
+    """Resume a suspended agent run after its confirmation was answered (plan §3.1): execute or skip
+    the pending write and continue the loop. `answer_confirmation` has already claimed the run
+    (`running`). `picks` are the ticked option ids of a pick-several question."""
     user_uuid = uuid_pkg.UUID(user_id)
     run_uuid = uuid_pkg.UUID(run_id)
     async with local_session() as db:
         run = await crud_agent_runs.get(db=db, id=run_uuid, user_id=user_uuid, schema_to_select=AgentRunRead)
-        if not run or run["status"] != "awaiting_confirmation":
-            return  # already resumed, or the run is gone — the tap is idempotent
-        await crud_agent_runs.update(db=db, object={"status": "running"}, id=run_uuid)
+        if not run or run["status"] != "running":
+            return
+        try:
+            async with chat_deadline():
+                await _resume_confirmed(ctx, db, user_uuid, chat_id, run, decision, picks)
+        except Exception as exc:
+            # The write may or may not have happened; say so instead of going quiet.
+            await _give_up_on_run(ctx, db, user_uuid, chat_id, run, exc, RESUME_FAILED_REPLY)
+
+
+async def _give_up_on_run(
+    ctx: dict[str, Any],
+    db: Any,
+    user_uuid: uuid_pkg.UUID,
+    chat_id: int | None,
+    run: dict[str, Any],
+    exc: Exception,
+    failed_reply: str,
+) -> None:
+    """Closes a run whose resume failed or ran out of time, and tells the user."""
+    logger.error(f"Resuming agent run {run['id']} failed", exc_info=exc)
+    await db.rollback()
+    timed_out = isinstance(exc, TIMEOUTS)
+    if timed_out:
+        await log_timeout(db, user_uuid, run["conversation_id"])
+    await _persist_and_send_outcome(
+        ctx, db, user_uuid, chat_id, run["id"], run["conversation_id"],
+        AgentResult(text=TIMEOUT_REPLY if timed_out else failed_reply, steps=0),
+    )
+
+
+async def _resume_confirmed(
+    ctx: dict[str, Any],
+    db: Any,
+    user_uuid: uuid_pkg.UUID,
+    chat_id: int | None,
+    run: dict[str, Any],
+    decision: str,
+    picks: list[str] | None,
+) -> None:
+    state = run["state"]
+    conversation_id = run["conversation_id"]
+    call = state["remaining_calls"][0]
+    if picks:
+        ids = call["arguments"]["ids"]
+        call["arguments"]["ids"] = [ids[int(pick) - 1] for pick in picks]
+    grants = await load_tool_grants(db, user_uuid)
+    if decision == "a":
+        await _grant_tool(db, user_uuid, call["name"])
         await db.commit()
+        grants = grants | {call["name"]}
 
-        state = run["state"]
-        conversation_id = run["conversation_id"]
-        pending_tool = state["remaining_calls"][0]["name"]
-        grants = await load_tool_grants(db, user_uuid)
-        if decision == "a":
-            await _grant_tool(db, user_uuid, pending_tool)
-            await db.commit()
-            grants = grants | {pending_tool}
-
-        agent_decision = "skip" if decision == "n" else "run"
-        outcome = await resume_agent(db, user_uuid, state, AGENT_TOOLS, grants, decision=agent_decision)
-        await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, conversation_id, outcome)
+    await bind_turn_origin(db, user_uuid, conversation_id, state.get("message_id"))
+    if decision == "n":
+        await mark_handled(db, call["name"], call.get("arguments") or {})
+    outcome = await resume_agent(
+        db,
+        user_uuid,
+        state,
+        await tools_for_chat(db, user_uuid, conversation_id),
+        grants,
+        decision="skip" if decision == "n" else "run",
+        today=await today_message(db, user_uuid),
+        enforce_cap=False,  # the user approved it, so the action runs and is reported
+    )
+    if isinstance(outcome, AgentSuspended) and state.get("message_id"):
+        outcome.state["message_id"] = state["message_id"]
+    await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run["id"], conversation_id, outcome)
 
 
 async def _persist_and_send_outcome(
@@ -444,6 +571,8 @@ async def _persist_and_send_outcome(
     re-suspension re-persists and re-prompts (a confirm keyboard, or a fresh interrupt message + ask
     keyboard — for an ask, the typed message IS the record, so no plain-text copy); a completed run is
     logged and its text stored + sent."""
+    if not await conversation_exists(db, conversation_id):
+        return  # deleted while the run was resuming
     deliver_channel: MessageChannel = "telegram" if chat_id is not None else "in_app"
     published: dict[str, Any] | None = None
     if isinstance(outcome, AgentSuspended):
@@ -455,10 +584,23 @@ async def _persist_and_send_outcome(
             text, store_text = outcome.question, False
             published = await _newest_interrupt_message(db, run_uuid)
         else:
-            await crud_agent_runs.update(
-                db=db, object={"status": "awaiting_confirmation", "state": outcome.state}, id=run_uuid
+            # A new run per question, so a button from an earlier one can't approve this write.
+            await mark_handled(db, outcome.tool_name, outcome.arguments)
+            await crud_agent_runs.update(db=db, object={"status": "done"}, id=run_uuid)
+            run: Any = await crud_agent_runs.create(
+                db=db,
+                object=AgentRunCreateInternal(
+                    user_id=user_uuid,
+                    conversation_id=conversation_id,
+                    status="awaiting_confirmation",
+                    state=outcome.state,
+                ),
+                schema_to_select=AgentRunRead,
             )
-            text, markup, store_text = outcome.label, confirm_keyboard(run_uuid), True
+            published = await post_confirmation(
+                db, user_uuid, conversation_id, run["id"], outcome, deliver_channel
+            )
+            text, markup, store_text = outcome.label, confirmation_keyboard(run["id"], outcome), False
     else:
         await crud_agent_runs.update(db=db, object={"status": "done"}, id=run_uuid)
         await record_agent_decision(db, user_uuid, conversation_id, outcome)
@@ -483,6 +625,22 @@ async def _persist_and_send_outcome(
         await publish_message(cache.client, user_uuid, published)
     if chat_id is not None:
         await ctx["redis"].enqueue_job("send_telegram_message", chat_id, text, markup)
+
+
+async def _newest_question(db: Any, run_uuid: uuid_pkg.UUID) -> dict[str, Any] | None:
+    """The latest question a run asked: an `ask` interrupt or a write confirmation."""
+    result = await crud_messages.get_multi(
+        db=db,
+        agent_run_id=run_uuid,
+        type__in=["interrupt", "task_confirmation"],
+        sort_columns="seq",
+        sort_orders="desc",
+        limit=1,
+        schema_to_select=MessageRead,
+        return_total_count=False,
+    )
+    rows: Any = result["data"]
+    return rows[0] if rows else None
 
 
 async def _newest_interrupt_message(db: Any, run_uuid: uuid_pkg.UUID) -> dict[str, Any] | None:
@@ -553,9 +711,28 @@ async def resume_agent_ask(
         )
         await db.commit()
 
-        grants = await load_tool_grants(db, user_uuid)
-        outcome = await resume_agent(db, user_uuid, run["state"], AGENT_TOOLS, grants, answer=answer)
-        await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, run["conversation_id"], outcome)
+        try:
+            async with chat_deadline():
+                grants = await load_tool_grants(db, user_uuid)
+                message_id = run["state"].get("message_id")
+                await bind_turn_origin(db, user_uuid, run["conversation_id"], message_id)
+                outcome = await resume_agent(
+                    db,
+                    user_uuid,
+                    run["state"],
+                    await tools_for_chat(db, user_uuid, run["conversation_id"]),
+                    grants,
+                    answer=answer,
+                    today=await today_message(db, user_uuid),
+                )
+                if isinstance(outcome, AgentSuspended):
+                    if message_id:
+                        outcome.state["message_id"] = message_id
+                    if outcome.kind == "confirm" and chat_id is not None:
+                        await mark_handled(db, outcome.tool_name, outcome.arguments)
+                await _persist_and_send_outcome(ctx, db, user_uuid, chat_id, run_uuid, run["conversation_id"], outcome)
+        except Exception as exc:
+            await _give_up_on_run(ctx, db, user_uuid, chat_id, run, exc, FAILED_REPLY)
 
 
 async def send_telegram_message(

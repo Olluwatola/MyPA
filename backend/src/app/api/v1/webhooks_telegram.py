@@ -66,6 +66,7 @@ async def telegram_webhook(
                     callback_query.message.chat.id,
                     callback_query.id,
                     callback_query.data,
+                    callback_query.message.message_id,
                 )
         return Response(status_code=204)
 

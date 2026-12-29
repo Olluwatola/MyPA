@@ -31,6 +31,7 @@ async def run_with_validation_retry(
     user_id: uuid_pkg.UUID,
     call_type: LlmCallType,
     max_corrective_retries: int = DEFAULT_MAX_CORRECTIVE_RETRIES,
+    enforce_cap: bool = True,
 ) -> T:
     # `user_id`/`call_type` are threaded straight through to `complete`, so each corrective retry
     # is billed as its own call (a retry genuinely re-calls the model — genuinely new tokens).
@@ -43,6 +44,7 @@ async def run_with_validation_retry(
             user_id=user_id,
             call_type=call_type,
             response_format=response_format,
+            enforce_cap=enforce_cap,
         )
         try:
             return validate(result.text)

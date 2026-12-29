@@ -26,10 +26,12 @@ class AiDecisionLog(Base, UUIDMixin, TimestampMixin):
     # rebuilds) write a decision-log row with conversation_id=None. No default here, so the dataclass
     # field order — and every existing caller that passes it positionally — is unchanged.
     conversation_id: Mapped[uuid_pkg.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("conversation.id", ondelete="CASCADE"), nullable=True
+        UUID(as_uuid=True), ForeignKey("conversation.id", ondelete="SET NULL"), nullable=True
     )
     prompt_version: Mapped[str] = mapped_column(String(40))
     steps: Mapped[int] = mapped_column(Integer)
     verified: Mapped[bool] = mapped_column(Boolean)
     # [{"tool": "search_tasks", "ok": true}, ...] — tool names + outcomes in call order, no args.
     tools: Mapped[list] = mapped_column(JSONB, default_factory=list)
+    # Intake route for chat replies (1.17): simple / agent / plan. None for non-chat engines and resumed runs.
+    route: Mapped[str | None] = mapped_column(String(10), nullable=True, default=None)

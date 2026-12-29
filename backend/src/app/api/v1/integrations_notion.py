@@ -34,13 +34,12 @@ from ...core.integrations.return_path import (
 )
 from ...core.logger import logging
 from ...core.notion.client import search_accessible_pages
+from ...core.notion.jobs import sync_shared_pages
 from ...core.notion.oauth import build_notion_authorize_url, exchange_code_for_tokens
 from ...core.security import TokenType, verify_token
 from ...crud.crud_notion_connection import crud_notion_connection
-from ...crud.crud_notion_shared_page import crud_notion_shared_page
-from ...schemas.integration_connection import AuthorizeUrlRead
+from ...schemas.integration_connection import AuthorizeUrlRead, DisconnectRead
 from ...schemas.notion_connection import NotionConnectionCreateInternal, NotionConnectionRead
-from ...schemas.notion_shared_page import NotionSharedPageCreateInternal
 from ..dependencies import get_current_user
 
 router = APIRouter(prefix="/integrations/notion", tags=["integrations"])
@@ -146,25 +145,11 @@ async def _upsert_connection(
 
 
 async def _sync_shared_pages(db: AsyncSession, user_id: uuid_pkg.UUID, access_token: str) -> None:
-    granted_at = datetime.now(UTC)
     pages = await search_accessible_pages(access_token)
-    for page in pages:
-        existing = await crud_notion_shared_page.get(db=db, user_id=user_id, notion_page_id=page["id"])
-        if existing:
-            if existing["revoked_at"] is not None:
-                await crud_notion_shared_page.update(
-                    db=db, object={"revoked_at": None, "granted_at": granted_at}, id=existing["id"]
-                )
-        else:
-            await crud_notion_shared_page.create(
-                db=db,
-                object=NotionSharedPageCreateInternal(
-                    user_id=user_id, notion_page_id=page["id"], granted_at=granted_at
-                ),
-            )
+    await sync_shared_pages(db, user_id, {page["id"] for page in pages})
 
 
-@router.delete("")
+@router.delete("", response_model=DisconnectRead, status_code=200)
 async def disconnect_notion_integration(
     current_user: Annotated[dict, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(async_get_db)],

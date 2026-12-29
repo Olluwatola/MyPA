@@ -20,6 +20,7 @@ from ...crud.crud_messages import crud_messages
 from ...crud.crud_users import crud_users
 from ...schemas.message import BriefingPickDraft, ConversationReplyDraft, MessageRead
 from ..briefing.context import format_briefing_for_chat, load_todays_briefing
+from ..briefing.schedule import today_line
 from ..goals.context import format_goals_for_chat, load_open_goals
 from . import service
 from .provider import LlmMessage, LlmProviderResponseFormat
@@ -32,7 +33,9 @@ SYSTEM_PROMPT = (
     "You are MyPA, a helpful personal assistant chatting with the user over a messaging "
     "channel. Reply conversationally and concisely, grounding your answer in the "
     "conversation history and any remembered context provided below. When the user asks what "
-    "to focus on, weigh their open goals. If a morning briefing is shown below, you can refer to it."
+    "to focus on, weigh their open goals. If a morning briefing is shown below, you can refer to it. "
+    "In this reply you can't look anything up or take any action; never say you are searching, scanning or "
+    "doing something — answer from what's shown, or say plainly you can't from here."
 )
 
 BRIEFING_PICK_INSTRUCTIONS = (
@@ -80,7 +83,8 @@ async def generate_conversation_reply(
         db=db,
         conversation_id=conversation_id,
         user_id=user_id,
-        type="text",  # only conversational turns; briefings/interrupts are injected separately
+        # What was said, plus the confirmations asked; briefings/interrupts are injected separately.
+        type__in=["text", "task_confirmation"],
         sort_columns="seq",
         sort_orders="desc",
         limit=CONVERSATION_HISTORY_LIMIT,
@@ -92,6 +96,8 @@ async def generate_conversation_reply(
     relevant = await search_similar_memories(db, user_id, recent[-1]["content"])
 
     messages = [LlmMessage(role="system", content=SYSTEM_PROMPT)]
+    if user := await crud_users.get(db=db, id=user_id):
+        messages.append(LlmMessage(role="system", content=today_line(user, datetime.now(UTC))))
     if relevant:
         memory_block = "\n".join(f"- {record.summary}" for record in relevant)
         messages.append(LlmMessage(role="system", content=f"Relevant remembered context:\n{memory_block}"))

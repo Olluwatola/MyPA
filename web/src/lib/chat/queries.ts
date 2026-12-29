@@ -7,6 +7,7 @@ import {
   type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
 
 import { api } from "@/lib/api/client";
 import { unwrap } from "@/lib/api/errors";
@@ -104,7 +105,9 @@ function hasSeq(data: FeedData | undefined, seq: number): boolean {
 export function appendMessageToFeed(queryClient: QueryClient, message: Message): void {
   const key = queryKeys.feed.conversation(message.conversation_id);
   const current = queryClient.getQueryData<FeedData>(key);
-  if (hasSeq(current, message.seq)) return;
+  // A seq seen before is a repeat, unless it is a recent message coming back answered.
+  const answered = message.resolved_at && current?.pages[0]?.data.some((m) => m.id === message.id);
+  if (hasSeq(current, message.seq) && !answered) return;
   queryClient.setQueryData<FeedData>(key, (data) => upsertNewest(data, message));
 }
 
@@ -244,5 +247,27 @@ export function useRenameConversation() {
           : data,
       );
     },
+  });
+}
+
+/** Permanently deletes a conversation; its row and cached messages go once the server confirms. */
+export function useDeleteConversation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { response } = await api.DELETE("/api/v1/conversations/{conversation_id}", {
+        params: { path: { conversation_id: id } },
+      });
+      if (!response.ok) throw new Error("delete failed");
+    },
+    onSuccess: (_result, id) => {
+      queryClient.setQueryData<InfiniteData<ConversationsPage>>(queryKeys.conversations.list, (data) =>
+        data
+          ? { ...data, pages: data.pages.map((page) => ({ ...page, data: page.data.filter((c) => c.id !== id) })) }
+          : data,
+      );
+      queryClient.removeQueries({ queryKey: queryKeys.feed.conversation(id) });
+    },
+    onError: () => toast.error("Couldn't delete the conversation. Try again."),
   });
 }

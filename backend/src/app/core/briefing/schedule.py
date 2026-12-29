@@ -46,6 +46,19 @@ def local_now_for(user: Mapping[str, Any], now_utc: datetime) -> datetime:
     return now_utc.astimezone(user_zone(user["timezone"]))
 
 
+def format_moment(moment: datetime) -> str:
+    """"Thursday 31 December 2026, 23:30". Full names: the redactor never masks them."""
+    return f"{moment:%A} {moment.day} {moment:%B %Y, %H:%M}"
+
+
+TODAY_PREFIX = "Today is "
+
+
+def today_line(user: Mapping[str, Any], now_utc: datetime) -> str:
+    """The date line every prompt that reasons about time carries (1.18)."""
+    return f"{TODAY_PREFIX}{format_moment(local_now_for(user, now_utc))}, the user's time zone ({user['timezone']})."
+
+
 def is_briefing_due(user: Mapping[str, Any], now_utc: datetime) -> bool:
     if not user["briefing_enabled"]:
         return False

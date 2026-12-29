@@ -1,10 +1,11 @@
 import uuid as uuid_pkg
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..core.schemas import PersistentDeletion, TimestampSchema, UUIDSchema
+from .item_origin import ItemOrigin
 
 GoalSource = Literal["manual", "conversation", "email", "calendar", "notion"]
 GoalStatus = Literal["open", "paused", "done", "dropped"]
@@ -27,6 +28,7 @@ class Goal(TimestampSchema, GoalBase, UUIDSchema, PersistentDeletion):
     memory_record_id: uuid_pkg.UUID | None = None
     title_manually_set: bool = False
     description_manually_set: bool = False
+    origin: ItemOrigin | None = None
 
 
 class GoalRead(BaseModel):
@@ -43,6 +45,7 @@ class GoalRead(BaseModel):
     # Shown as a pin in the UI: "You set this — the assistant won't change it".
     title_manually_set: bool = False
     description_manually_set: bool = False
+    origin: ItemOrigin | None = None  # where it came from (1.17); null for manual goals
 
 
 class GoalCreate(GoalBase):
@@ -57,6 +60,7 @@ class GoalCreateInternal(GoalBase):
     user_id: uuid_pkg.UUID
     source: GoalSource
     memory_record_id: uuid_pkg.UUID | None = None
+    origin: dict[str, Any] | None = None  # ItemOrigin.as_json()
 
 
 class GoalUpdate(BaseModel):
@@ -127,5 +131,11 @@ class SuggestedGoal(BaseModel):
     extends_goal_id: uuid_pkg.UUID | None = None
 
 
+class SynthesisGoal(SuggestedGoal):
+    """What the synthesis model returns; `items` (the summaries it rests on) is checked, then dropped."""
+
+    items: list[int] = Field(default_factory=list)
+
+
 class GoalSynthesisResult(BaseModel):
-    suggested_goals: list[SuggestedGoal] = Field(default_factory=list)
+    suggested_goals: list[SynthesisGoal] = Field(default_factory=list)

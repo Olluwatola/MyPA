@@ -5,12 +5,14 @@ rows, with no time limit.
 
 One engine for both types, driven by a small `DedupSpec` (which model, which fields may be
 filled, which statuses count as live/closed, which config values). Titles are embedded on
-the fly with the local model, never stored — that keeps the 2026-09-06 embeddings-scope
+the fly with the local model to shortlist look-alikes (core/llm/duplicate_judge.py decides), never
+stored — that keeps the 2026-09-06 embeddings-scope
 decision (only summaries get stored embeddings) intact. Cost stays low because this only
 runs when an extraction yields at least one confident candidate, embeds everything in one
 batch call, and compares against a bounded list.
 """
 
+import re
 import uuid as uuid_pkg
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -19,12 +21,17 @@ from typing import Any, TypeVar
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...crud.crud_ai_access_audits import crud_ai_access_audits
+from ...crud.crud_ai_decision_logs import crud_ai_decision_logs
 from ...crud.crud_goals import crud_goals
 from ...crud.crud_tasks import crud_tasks
 from ...models.goal import Goal
 from ...models.task import Task
+from ...schemas.ai_access_audit import AiAccessAuditCreateInternal
+from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
 from ...schemas.memory_extraction_record import ExtractedGoal, ExtractedTaskCandidate
 from ..config import settings
+from ..llm.duplicate_judge import judge_duplicates
 from ..llm.embedding_model import embed_texts
 from ..llm.similarity import cosine_similarity
 from ..logger import logging
@@ -99,9 +106,10 @@ async def load_dedup_pool(db: AsyncSession, spec: DedupSpec, user_id: uuid_pkg.U
     model = spec.model
     cutoff = datetime.now(UTC) - timedelta(days=spec.lookback_days)
     flag_columns = [spec.sticky_flags[field] for field in spec.fillable_fields if field in spec.sticky_flags]
-    columns = [
-        getattr(model, name) for name in ("id", "title", "status", "is_deleted", *spec.fillable_fields, *flag_columns)
-    ]
+    names = dict.fromkeys(("id", "title", "status", "is_deleted", *spec.fillable_fields, *flag_columns))
+    if model is Task:
+        names["due_date"] = None
+    columns = [getattr(model, name) for name in names]
     stmt = (
         select(*columns)
         .where(
@@ -137,43 +145,96 @@ def _blank_fields(spec: DedupSpec, target: dict[str, Any], source: dict[str, Any
     return blanks
 
 
-def merge_candidate_duplicates(
-    spec: DedupSpec, candidates: list[CandidateT], embeddings: list[list[float]]
-) -> list[tuple[CandidateT, list[float]]]:
-    """In-memory dedup within one extraction result, before anything is written. Highest
-    confidence wins; a dropped duplicate's details fill the kept candidate's blanks."""
-    ordered = sorted(zip(candidates, embeddings, strict=True), key=lambda pair: pair[0].confidence, reverse=True)
-    kept: list[tuple[CandidateT, list[float]]] = []
-    for candidate, embedding in ordered:
-        match_index = next(
-            (
-                index
-                for index, (_, kept_embedding) in enumerate(kept)
-                if cosine_similarity(embedding, kept_embedding) >= spec.similarity_threshold
+SHORTLIST_PER_ITEM = 3  # how many look-alikes of one new item the judge is shown
+
+_MARKERS = re.compile(
+    r"\d+|\bq[1-4]\b|\b(?:january|february|march|april|june|july|august|september|october|november|december"
+    r"|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+)
+
+
+def _title_key(title: str) -> str:
+    return " ".join(title.lower().split())
+
+
+def _markers(title: str) -> set[str]:
+    """Numbers, quarters, months and weekdays: two titles that differ in these are different items."""
+    return set(_MARKERS.findall(title.lower()))
+
+
+def _comes_round_again(new: dict[str, Any], old: dict[str, Any]) -> bool:
+    """A later due date on something already done or deleted is a new round of it."""
+    closed = old.get("is_deleted") or old.get("status") in ("done", "dropped")
+    new_due, old_due = new.get("due_date"), old.get("due_date")
+    return bool(closed and new_due and old_due and str(new_due) > str(old_due))
+
+
+def _describe(item: dict[str, Any]) -> str:
+    state = "deleted" if item.get("is_deleted") else item.get("status")
+    due = f", due {item['due_date']}" if item.get("due_date") else ""
+    return f"{item['title']} [{state or 'new'}{due}]"
+
+
+async def find_duplicates(
+    user_id: uuid_pkg.UUID,
+    spec: DedupSpec,
+    new: list[dict[str, Any]],
+    existing: list[dict[str, Any]],
+    *,
+    within_new: bool = True,
+) -> tuple[list[int | None], list[dict[str, Any] | None], list[dict[str, Any]]]:
+    """For each new item: the earlier new item it repeats (or None), the existing item it repeats (or
+    None), and the existing items the judge was shown. The same title is the same item, different
+    numbers or dates never are, and everything in between goes to one model call."""
+    if not new:
+        return [], [], []
+    vectors = await embed_texts([item["title"] for item in [*new, *existing]])
+    everything = [*new, *existing]
+
+    same: dict[int, list[tuple[float, int]]] = {}  # new index -> (score, index into `everything`)
+    asked: list[tuple[int, int, float]] = []
+    for i, item in enumerate(new):
+        others = [*(range(i) if within_new else []), *range(len(new), len(everything))]
+        close: list[tuple[float, int]] = []
+        for j in others:
+            other = everything[j]
+            if _comes_round_again(item, other):
+                continue
+            if _title_key(item["title"]) == _title_key(other["title"]):
+                same.setdefault(i, []).append((2.0, j))
+                continue
+            score = cosine_similarity(vectors[i], vectors[j])
+            if score >= spec.similarity_threshold and _markers(item["title"]) == _markers(other["title"]):
+                close.append((score, j))
+        if i not in same:
+            asked += [(i, j, score) for score, j in sorted(close, reverse=True)[:SHORTLIST_PER_ITEM]]
+
+    verdicts = await judge_duplicates(user_id, [(_describe(new[i]), _describe(everything[j])) for i, j, _ in asked])
+    for index, (i, j, score) in enumerate(asked):
+        if index in verdicts:
+            same.setdefault(i, []).append((score, j))
+
+    repeats: list[int | None] = []
+    matches: list[dict[str, Any] | None] = []
+    for i in range(len(new)):
+        found = sorted(same.get(i, []), reverse=True)
+        matches.append(next((everything[j] for _, j in found if j >= len(new)), None))
+        repeats.append(next((j for _, j in found if j < len(new)), None))
+    shown = {j: everything[j] for _, j, _ in asked if j >= len(new)}
+    return repeats, matches, list(shown.values())
+
+
+async def record_judged(db: AsyncSession, spec: DedupSpec, user_id: uuid_pkg.UUID, shown: list[dict[str, Any]]) -> None:
+    """One access-audit row per existing item the judge was shown. Joins the caller's transaction."""
+    for item in shown:
+        await crud_ai_access_audits.create(
+            db=db,
+            object=AiAccessAuditCreateInternal(
+                user_id=user_id, actor="duplicate_judge", source_type=spec.label, source_id=item["id"],
+                purpose="duplicate check",
             ),
-            None,
+            commit=False,
         )
-        if match_index is None:
-            kept.append((candidate, embedding))
-            continue
-
-        kept_candidate, kept_embedding = kept[match_index]
-        blanks = _blank_fields(spec, kept_candidate.model_dump(), candidate.model_dump())
-        if blanks:
-            kept[match_index] = (kept_candidate.model_copy(update=blanks), kept_embedding)
-    return kept
-
-
-def find_best_match(
-    embedding: list[float], pool: list[dict[str, Any]], pool_embeddings: list[list[float]], threshold: float
-) -> tuple[dict[str, Any], float] | None:
-    """The pool item with the highest similarity, if it clears the threshold."""
-    best: tuple[dict[str, Any], float] | None = None
-    for item, item_embedding in zip(pool, pool_embeddings, strict=True):
-        score = cosine_similarity(embedding, item_embedding)
-        if score >= threshold and (best is None or score > best[1]):
-            best = (item, score)
-    return best
 
 
 async def fill_blanks(db: AsyncSession, spec: DedupSpec, existing: dict[str, Any], candidate: dict[str, Any]) -> None:
@@ -196,27 +257,38 @@ def is_open_match(item: dict[str, Any]) -> bool:
 async def resolve_candidates(
     db: AsyncSession, spec: DedupSpec, user_id: uuid_pkg.UUID, candidates: list[CandidateT]
 ) -> list[CandidateT]:
-    """Returns only the candidates that should become NEW rows. A near-duplicate of an
-    open item fills that item's blanks instead; a near-duplicate of any other pooled item
-    (paused goal, recently done/dropped/deleted) is skipped."""
+    """Returns only the candidates that should become NEW rows. A duplicate of an open item fills that
+    item's blanks; a duplicate of any other pooled item (paused goal, recently done/dropped/deleted) is
+    skipped. Duplicates within the batch merge, highest confidence winning."""
     if not candidates:
         return []
 
     pool = await load_dedup_pool(db, spec, user_id)
-    embeddings = await embed_texts([candidate.title for candidate in candidates] + [item["title"] for item in pool])
-    candidate_embeddings, pool_embeddings = embeddings[: len(candidates)], embeddings[len(candidates) :]
+    ordered = sorted(candidates, key=lambda c: c.confidence, reverse=True)
+    repeats, matches, shown = await find_duplicates(user_id, spec, [c.model_dump() for c in ordered], pool)
+    await record_judged(db, spec, user_id, shown)
 
-    to_create = []
-    for candidate, embedding in merge_candidate_duplicates(spec, candidates, candidate_embeddings):
-        match = find_best_match(embedding, pool, pool_embeddings, spec.similarity_threshold)
-        if match is None:
-            to_create.append(candidate)
-            continue
-
-        existing, score = match
-        if is_open_match(existing):
-            await fill_blanks(db, spec, existing, candidate.model_dump())
-        logger.info(
-            f"Skipped near-duplicate {spec.label} candidate (similarity {score:.3f}) of {spec.label} {existing['id']}"
+    kept: dict[int, CandidateT] = {}
+    merged = skipped = 0
+    for i, candidate in enumerate(ordered):
+        existing, first = matches[i], repeats[i]
+        if existing is not None:
+            if is_open_match(existing):
+                await fill_blanks(db, spec, existing, candidate.model_dump())
+            skipped += 1
+        elif first is not None and first in kept:
+            blanks = _blank_fields(spec, kept[first].model_dump(), candidate.model_dump())
+            kept[first] = kept[first].model_copy(update=blanks)
+            merged += 1
+        else:
+            kept[i] = candidate
+    if merged or skipped:
+        await crud_ai_decision_logs.create(
+            db=db,
+            object=AiDecisionLogCreateInternal(
+                user_id=user_id, conversation_id=None, prompt_version="duplicates@1", steps=0, verified=False,
+                tools=[{"engine": "duplicate_check", "type": spec.label, "skipped": skipped, "merged": merged}],
+            ),
+            commit=False,
         )
-    return to_create
+    return list(kept.values())

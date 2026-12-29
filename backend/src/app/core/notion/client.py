@@ -211,6 +211,23 @@ async def search_accessible_pages(access_token: str) -> list[dict[str, Any]]:
     return pages
 
 
+async def get_page_title(access_token: str, page_id: str) -> str:
+    """The page's title, or "Untitled" when it has none or can't be read."""
+    async with httpx.AsyncClient() as client:
+
+        async def _call() -> httpx.Response:
+            return await client.get(f"{NOTION_API_BASE}/pages/{page_id}", headers=_headers(access_token), timeout=30.0)
+
+        response = await execute_with_retry(_call, retryable_status_codes=RETRYABLE_STATUS_CODES)
+    if response.status_code == 404:
+        return "Untitled"
+    response.raise_for_status()
+    for prop in response.json().get("properties", {}).values():
+        if prop.get("type") == "title":
+            return "".join(part.get("plain_text", "") for part in prop.get("title") or []) or "Untitled"
+    return "Untitled"
+
+
 async def get_page_parent(access_token: str, page_id: str) -> dict[str, Any] | None:
     """`GET /v1/pages/{page_id}` — returns the page's `parent` field
     (`{"type": "page_id"|"database_id"|"workspace", ...}`), used to walk up to a known

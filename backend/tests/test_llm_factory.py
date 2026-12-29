@@ -50,6 +50,17 @@ class TestBuildLlmProvider:
         assert provider._model == settings.LLM_TIER_HIGH_GEMINI_MODEL
         assert provider._api_key == "key"
 
+    def test_openrouter_tier_builds_openai_compatible_provider_with_openrouter_base_url(self):
+        settings = LlmTierSettings(LLM_TIER_MEDIUM_PROVIDER="openrouter", OPENROUTER_API_KEY="key")
+
+        provider = build_llm_provider("medium", settings)
+
+        assert isinstance(provider, OpenAiCompatibleLlmProvider)
+        assert provider._provider_label == "openrouter"
+        assert provider._base_url == "https://openrouter.ai/api/v1"
+        assert provider._model == settings.LLM_TIER_MEDIUM_OPENROUTER_MODEL
+        assert provider._api_key == "key"
+
     def test_unknown_provider_raises_value_error(self):
         settings = LlmTierSettings(LLM_TIER_HIGH_PROVIDER="bogus")
 

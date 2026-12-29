@@ -1,9 +1,12 @@
 import os
+import re
 from enum import Enum
 
 from dotenv import load_dotenv
-from pydantic import SecretStr, computed_field
+from pydantic import SecretStr, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .integrations.google_scopes import REQUIRED_SCOPES
 
 
 class AppSettings(BaseSettings):
@@ -113,7 +116,8 @@ class EnvironmentSettings(BaseSettings):
 
 
 class CORSSettings(BaseSettings):
-    CORS_ORIGINS: list[str] = ["*"]
+    # The browser only talks to the web server, which forwards /api/*, so nothing needs an origin here.
+    CORS_ORIGINS: list[str] = []
     CORS_METHODS: list[str] = ["*"]
     CORS_HEADERS: list[str] = ["*"]
 
@@ -122,6 +126,15 @@ class FrontendSettings(BaseSettings):
     # Base URL of the web app. The integration callbacks (Google email/calendar, Notion)
     # redirect to fixed paths under it, chosen by the `return_to` cookie set on /connect.
     FRONTEND_URL: str = "http://localhost:3000"
+
+
+class SmtpSettings(BaseSettings):
+    # Outgoing mail for password reset. Required in production; locally, with no host, the link is logged.
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587  # STARTTLS; 465 for TLS from the start
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: SecretStr = SecretStr("")
+    SMTP_FROM: str = ""
 
 
 class GoogleOAuthSettings(BaseSettings):
@@ -151,8 +164,18 @@ class GoogleIntegrationSettings(BaseSettings):
     GOOGLE_GMAIL_CALENDAR_SCOPES: str = (
         "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly"
     )
+    @field_validator("GOOGLE_GMAIL_CALENDAR_SCOPES")
+    @classmethod
+    def with_required_scopes(cls, value: str) -> str:
+        """An .env written before a permission was needed still asks for it."""
+        return " ".join(dict.fromkeys([*value.split(), *REQUIRED_SCOPES]))
+
     # Public HTTPS URL Calendar's events.watch() pushes change notifications to.
     GOOGLE_CALENDAR_WEBHOOK_URL: str = "http://localhost:8000/api/v1/webhooks/google/calendar"
+    # How much of one event is read (title and location share the field limit).
+    CALENDAR_DESCRIPTION_MAX_CHARS: int = 2000
+    CALENDAR_MAX_ATTENDEES: int = 20
+    CALENDAR_FIELD_MAX_CHARS: int = 300
 
 
 class GooglePubSubSettings(BaseSettings):
@@ -168,16 +191,31 @@ class GooglePubSubSettings(BaseSettings):
     GOOGLE_PUBSUB_TOPIC: str = ""
     GOOGLE_PUBSUB_SUBSCRIPTION: str = ""
 
+    # Without this a failed check would print the whole input, secrets included.
+    model_config = SettingsConfigDict(hide_input_in_errors=True)
+
+    @model_validator(mode="after")
+    def check_pubsub_paths(self) -> "GooglePubSubSettings":
+        """Each value is empty or a full resource path, and both are set or neither. The error names
+        the variable and the expected shape, never the value."""
+        for name, kind in (("GOOGLE_PUBSUB_TOPIC", "topics"), ("GOOGLE_PUBSUB_SUBSCRIPTION", "subscriptions")):
+            value = getattr(self, name)
+            if value and not re.fullmatch(rf"projects/[^/]+/{kind}/[^/]+", value):
+                raise ValueError(f"{name} must be empty or a full path: projects/<project-id>/{kind}/<name>")
+        if bool(self.GOOGLE_PUBSUB_TOPIC) != bool(self.GOOGLE_PUBSUB_SUBSCRIPTION):
+            raise ValueError("Set both GOOGLE_PUBSUB_TOPIC and GOOGLE_PUBSUB_SUBSCRIPTION, or neither.")
+        return self
+
 
 class LlmTierSettings(BaseSettings):
     """Tier = a quality/cost band (high/medium/low), not a specific provider. Each tier
     picks a provider profile; model names for ALL providers are pre-filled per tier
     regardless of which one is actually selected, so flipping *_PROVIDER alone swaps the
     backing model — no other change needed. All tiers currently default to Gemini (requested
-    2026-12-04); flip any *_PROVIDER back to anthropic/openai/ollama per tier to re-mix.
+    2026-12-04); flip any *_PROVIDER back to anthropic/openai/ollama/openrouter per tier to re-mix.
 
-    Gemini rides the same OpenAI-compatible adapter as `openai`/`ollama` (Google exposes an
-    OpenAI-compatible endpoint); it's a provider profile, not a new adapter."""
+    Gemini and OpenRouter ride the same OpenAI-compatible adapter as `openai`/`ollama` (both expose
+    an OpenAI-compatible endpoint); each is a provider profile, not a new adapter."""
 
     LLM_TIER_HIGH_PROVIDER: str = "gemini"
     LLM_TIER_HIGH_ANTHROPIC_MODEL: str = "claude-opus-5"
@@ -186,24 +224,30 @@ class LlmTierSettings(BaseSettings):
     # the stable gemini-3.5-flash for now (same as medium); bump when a reliable higher tier lands.
     LLM_TIER_HIGH_GEMINI_MODEL: str = "gemini-3.5-flash"
     LLM_TIER_HIGH_OLLAMA_MODEL: str = "llama3.1:70b"
+    LLM_TIER_HIGH_OPENROUTER_MODEL: str = "anthropic/claude-opus-5"
 
     LLM_TIER_MEDIUM_PROVIDER: str = "gemini"
     LLM_TIER_MEDIUM_ANTHROPIC_MODEL: str = "claude-sonnet-5"
     LLM_TIER_MEDIUM_OPENAI_MODEL: str = "gpt-5-mini"
     LLM_TIER_MEDIUM_GEMINI_MODEL: str = "gemini-3.5-flash"
     LLM_TIER_MEDIUM_OLLAMA_MODEL: str = "llama3.1:8b"
+    LLM_TIER_MEDIUM_OPENROUTER_MODEL: str = "openai/gpt-5-mini"
 
     LLM_TIER_LOW_PROVIDER: str = "gemini"
     LLM_TIER_LOW_ANTHROPIC_MODEL: str = "claude-haiku-4-5"
     LLM_TIER_LOW_OPENAI_MODEL: str = "gpt-5-nano"
     LLM_TIER_LOW_GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     LLM_TIER_LOW_OLLAMA_MODEL: str = "llama3.1:8b"
+    LLM_TIER_LOW_OPENROUTER_MODEL: str = "openai/gpt-5-nano"
 
     ANTHROPIC_API_KEY: SecretStr = SecretStr("")
     OPENAI_API_KEY: SecretStr = SecretStr("")
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     GEMINI_API_KEY: SecretStr = SecretStr("")
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    # OpenRouter: one key, many vendors' models (ids are "vendor/model"). Same OpenAI-compatible adapter.
+    OPENROUTER_API_KEY: SecretStr = SecretStr("")
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     OLLAMA_BASE_URL: str = "http://localhost:11434/v1"
     # Ollama ignores this value's contents, but the OpenAI-compatible adapter always
     # sends an Authorization header — a placeholder avoids a special-cased "no auth"
@@ -215,6 +259,10 @@ class LlmTierSettings(BaseSettings):
     # still counts Ollama tokens though cost is $0. Set a real value in production. UTC-day grain
     # (reuses usage_today's coarse SUM); a per-zone reset can follow if wanted.
     LLM_DAILY_TOKEN_CAP: int = 0
+    # One attempt at a model call, in seconds: while the user waits for a reply, and otherwise.
+    LLM_CHAT_TIMEOUT_SECONDS: float = 60
+    LLM_TIMEOUT_SECONDS: float = 240
+    CHAT_REPLY_DEADLINE_SECONDS: float = 570  # just under the reply jobs' 600s limit (core/worker.py)
 
 
 class MemorySettings(BaseSettings):
@@ -223,6 +271,9 @@ class MemorySettings(BaseSettings):
     #                                 swap to a different dimension needs a new migration too.
     CONFIDENCE_THRESHOLD: float = 0.7  # decided 2026-08-28, added to code for the first time here.
     MEMORY_RETRIEVAL_TOP_K: int = 5  # no PRD spec — reasonable default, tune later.
+    # Memories further than this (cosine distance) from the query are not retrieved. Picked from
+    # `src/scripts/eval_samples.py` (all-MiniLM-L6-v2): wanted matches 0.39-0.77, unrelated 0.81+.
+    MEMORY_MAX_COSINE_DISTANCE: float = 0.8
     # Upper bound on the characters of one extraction input; longer content is trimmed from the
     # start, keeping the most recent tail (engine-1 fix 1). ~3k tokens — headroom for a batched
     # conversation or a long email without blowing the model's useful window. Still one call.
@@ -232,7 +283,12 @@ class MemorySettings(BaseSettings):
 class TaskSettings(BaseSettings):
     # Near-duplicate skip for extracted tasks (email/conversation/calendar only — Notion
     # dedups via its kept notion_block_link rows). Decided 2026-09-24.
-    TASK_DEDUP_SIMILARITY_THRESHOLD: float = 0.85
+    # Since 1.20 this only shortlists: pairs at or above it are put to the duplicate judge.
+    TASK_DEDUP_SIMILARITY_THRESHOLD: float = 0.45
+    # 1.18: how close a title must be to one the assistant already handled in that message.
+    HANDLED_TITLE_SIMILARITY: float = 0.75
+    NOTION_DAILY_QUESTION_LIMIT: int = 7
+    CONFIRMATION_TTL_HOURS: int = 24  # an unanswered write confirmation expires (1.19)
     TASK_DEDUP_LOOKBACK_DAYS: int = 60
     # Upper bound on how many existing tasks one dedup pass compares against (newest first).
     TASK_DEDUP_MAX_EXISTING_TASKS: int = 500
@@ -242,7 +298,7 @@ class GoalSettings(BaseSettings):
     # Near-duplicate skip for goals auto-created from chat/email and for onboarding
     # suggestions (Notion dedups via notion_block_link). Same values as tasks today, kept
     # separate so each can be tuned on real data. Decided 2026-09-24.
-    GOAL_DEDUP_SIMILARITY_THRESHOLD: float = 0.85
+    GOAL_DEDUP_SIMILARITY_THRESHOLD: float = 0.45
     GOAL_DEDUP_LOOKBACK_DAYS: int = 60
     GOAL_DEDUP_MAX_EXISTING_GOALS: int = 200
     # Cosine threshold for grouping a run's onboarding summaries into topic clusters before
@@ -293,6 +349,8 @@ class ChatAgentSettings(BaseSettings):
     CHAT_EXTRACTION_IDLE_SECONDS: int = 300
     CHAT_EXTRACTION_MAX_MESSAGES: int = 30
     CHAT_EXTRACTION_MAX_SESSION_SECONDS: int = 3600
+    # Already-extracted turns sent with each pass as context only.
+    CHAT_EXTRACTION_OVERLAP_MESSAGES: int = 6
 
 
 class BriefingSettings(BaseSettings):
@@ -397,6 +455,7 @@ class Settings(
     EnvironmentSettings,
     CORSSettings,
     FrontendSettings,
+    SmtpSettings,
     FileLoggerSettings,
     ConsoleLoggerSettings,
     GoogleOAuthSettings,
@@ -421,7 +480,21 @@ class Settings(
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",
+        hide_input_in_errors=True,
     )
+
+    @model_validator(mode="after")
+    def _smtp_is_set_in_production(self) -> "Settings":
+        required = (self.SMTP_HOST, self.SMTP_USER, self.SMTP_PASSWORD.get_secret_value(), self.SMTP_FROM)
+        if self.ENVIRONMENT == EnvironmentOption.PRODUCTION and not all(required):
+            raise ValueError("SMTP_HOST, SMTP_USER, SMTP_PASSWORD and SMTP_FROM are required in production.")
+        return self
+
+    @model_validator(mode="after")
+    def _no_wildcard_cors_when_deployed(self) -> "Settings":
+        if self.ENVIRONMENT != EnvironmentOption.LOCAL and "*" in self.CORS_ORIGINS:
+            raise ValueError("CORS_ORIGINS must not contain '*' outside local.")
+        return self
 
 
 settings = Settings()

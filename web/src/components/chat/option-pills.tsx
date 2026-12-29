@@ -58,7 +58,7 @@ export function OptionPills({ message, iconFor, multiselect = false, freeText = 
   }
 
   // Simple mode: one tap is the whole answer.
-  if (!freeText) {
+  if (!freeText && !multiselect) {
     return (
       <div role="group" aria-label={message.content} className="flex flex-wrap gap-2">
         {options.map((option) => {
@@ -101,13 +101,15 @@ export function OptionPills({ message, iconFor, multiselect = false, freeText = 
           );
         })}
       </div>
-      <Textarea
-        value={text}
-        onChange={(event) => changeText(event.target.value)}
-        placeholder={multiselect ? "Add your own answer (optional)" : "Or type your own answer"}
-        rows={2}
-        aria-label="Your own answer"
-      />
+      {freeText && (
+        <Textarea
+          value={text}
+          onChange={(event) => changeText(event.target.value)}
+          placeholder={multiselect ? "Add your own answer (optional)" : "Or type your own answer"}
+          rows={2}
+          aria-label="Your own answer"
+        />
+      )}
       <Button onClick={submit} disabled={!canSubmit || answer.isPending} size="sm" className="self-start">
         {answer.isPending ? "Sending…" : "Send"}
       </Button>

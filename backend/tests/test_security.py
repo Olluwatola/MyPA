@@ -1,5 +1,6 @@
 """Unit tests for the JWT/blacklist choke point in src.app.core.security."""
 
+import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -54,6 +55,26 @@ class TestAuthenticateUser:
 
 
 class TestTokenRoundTrip:
+    @pytest.fixture(autouse=True)
+    def user(self):
+        """The account the token belongs to; its password has not changed unless a test says so."""
+        row: dict = {"password_changed_at": None}
+        with patch("src.app.core.security.crud_users") as mock_crud:
+            mock_crud.get = AsyncMock(return_value=row)
+            yield row
+
+    @pytest.mark.asyncio
+    async def test_a_password_change_ends_older_tokens_only(self, mock_db, current_user_dict, user):
+        old, _ = await create_refresh_token(user_id=current_user_dict["id"])
+        time.sleep(0.05)  # the Windows clock moves in ~15 ms steps
+        user["password_changed_at"] = datetime.now(UTC)
+        new, _ = await create_refresh_token(user_id=current_user_dict["id"])
+
+        with patch("src.app.core.security.crud_token_blacklist") as mock_crud:
+            mock_crud.exists = AsyncMock(return_value=False)
+            assert await verify_token(old, TokenType.REFRESH, mock_db) is None
+            assert await verify_token(new, TokenType.REFRESH, mock_db) is not None
+
     @pytest.mark.asyncio
     async def test_create_and_verify_access_token(self, mock_db, current_user_dict):
         token, jti = await create_access_token(user_id=current_user_dict["id"])

@@ -12,9 +12,12 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastcrud import PaginatedListResponse, compute_offset, paginated_response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...core.chat.deletion import delete_conversations
 from ...core.chat.routing import on_user_sent
+from ...core.config import settings
 from ...core.db.database import async_get_db
 from ...core.exceptions.http_exceptions import BadRequestException, ForbiddenException, NotFoundException
+from ...core.memory.extraction_jobs import extraction_job_id
 from ...core.realtime.stream import publish_message
 from ...core.utils import cache, queue
 from ...core.utils.etag import with_etag
@@ -107,6 +110,17 @@ async def patch_conversation(
     return updated
 
 
+@router.delete("/{conversation_id}", status_code=204)
+async def erase_conversation(
+    conversation_id: uuid_pkg.UUID,
+    current_user: Annotated[dict, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(async_get_db)],
+) -> None:
+    """Permanently delete one chat (issue 23). Owner-checked."""
+    await _get_owned_conversation(db, conversation_id, current_user)
+    await delete_conversations(db, current_user["id"], conversation_id)
+
+
 @router.post("/{conversation_id}/messages", response_model=MessageRead, status_code=201)
 async def write_conversation_message(
     conversation_id: uuid_pkg.UUID,
@@ -143,4 +157,12 @@ async def write_conversation_message(
     if cache.client is not None:
         await publish_message(cache.client, current_user["id"], message)
     await queue.pool.enqueue_job("run_chat_reply", str(current_user["id"]), str(conversation_id))  # type: ignore[union-attr]
+    # (Re)arm the idle timer for memory extraction, as the Telegram path does.
+    if conversation["kind"] != "clarification":
+        await queue.pool.enqueue_job(  # type: ignore[union-attr]
+            "run_conversation_extraction",
+            str(conversation_id),
+            _job_id=extraction_job_id(conversation_id),
+            _defer_by=settings.CHAT_EXTRACTION_IDLE_SECONDS,
+        )
     return message

@@ -69,6 +69,9 @@ export default function LoginPage() {
                 </FormItem>
               )}
             />
+            <Link href="/forgot-password" className="-mt-2 self-end text-sm text-accent underline">
+              Forgot password?
+            </Link>
             {rootError && (
               <p role="alert" className="flex items-center gap-1.5 text-sm text-danger">
                 <CircleAlertIcon aria-hidden className="size-4 shrink-0" />

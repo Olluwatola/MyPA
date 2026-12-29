@@ -34,10 +34,25 @@ def _pool_goal(**overrides) -> dict:
     } | overrides
 
 
+DEDUP = "src.app.core.items.dedup"
+
+
+@pytest.fixture(autouse=True)
+def _judge_says_same():
+    async def same(_user_id, pairs):
+        return set(range(len(pairs)))
+
+    with (
+        patch(f"{DEDUP}.judge_duplicates", new=same),
+        patch(f"{DEDUP}.crud_ai_access_audits.create", new=AsyncMock()),
+    ):
+        yield
+
+
 def _patches(pool, embeddings):
     return (
         patch(f"{MODULE}.load_dedup_pool", new=AsyncMock(return_value=pool)),
-        patch(f"{MODULE}.embed_texts", new=AsyncMock(return_value=embeddings)),
+        patch(f"{DEDUP}.embed_texts", new=AsyncMock(return_value=embeddings)),
     )
 
 

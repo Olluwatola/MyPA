@@ -133,4 +133,17 @@ describe("IntegrationsSection", () => {
     expect(within(telegramRow).getByText("Connected")).toBeInTheDocument();
     expect(screen.queryByText("Reconnect required")).not.toBeInTheDocument();
   });
+
+  it("reconnects a dead Google connection without disconnecting first", async () => {
+    const dead = { connected: true, account: "ada@example.com", connected_at: null, needs_reconnect: true };
+    serve({ ...notConnected(), email: dead });
+    renderWithProviders(<IntegrationsSection />);
+
+    const emailRow = await screen.findByRole("group", { name: "Email" });
+    await userEvent.click(within(emailRow).getByRole("button", { name: "Reconnect" }));
+
+    await waitFor(() => expect(leaveAppFor).toHaveBeenCalledWith(GOOGLE_URL));
+    expect(within(emailRow).getByRole("button", { name: "Disconnect" })).toBeInTheDocument();
+    expect(sent.get("DELETE /integrations/google")).toBeUndefined();
+  });
 });

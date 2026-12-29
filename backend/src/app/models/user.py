@@ -1,7 +1,7 @@
 from datetime import datetime, time
 
-from sqlalchemy import Boolean, DateTime, String, Time, text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Boolean, DateTime, SmallInteger, String, Time, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..core.db.database import Base
@@ -59,7 +59,20 @@ class User(Base, UUIDMixin, TimestampMixin):
     briefing_telegram_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
     last_briefing_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
 
+    # The user's own hours (1.20), local wall-clock in `timezone`. `work_days` is Monday=0.
+    awake_start: Mapped[time] = mapped_column(Time, server_default=text("'07:00'"), default=time(7, 0))
+    awake_end: Mapped[time] = mapped_column(Time, server_default=text("'22:00'"), default=time(22, 0))
+    work_start: Mapped[time] = mapped_column(Time, server_default=text("'09:00'"), default=time(9, 0))
+    work_end: Mapped[time] = mapped_column(Time, server_default=text("'17:00'"), default=time(17, 0))
+    work_days: Mapped[list[int]] = mapped_column(
+        ARRAY(SmallInteger), server_default=text("'{0,1,2,3,4}'"), default_factory=lambda: [0, 1, 2, 3, 4]
+    )
+
     # Free-Time Scouring settings (Feature 1.12), mirroring the briefing pair. `scouring_telegram_enabled`
     # is read in one place only (core/scouring/jobs.py) so 1.13 can fold it into the per-type switch.
     scouring_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
     scouring_telegram_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    # Sessions started before this are refused (core/security.py).
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+    # Other names the person goes by, comma-separated, so a "Hi Tola" is read as being for them.
+    nicknames: Mapped[str] = mapped_column(String(100), default="", server_default="")

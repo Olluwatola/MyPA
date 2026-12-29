@@ -37,6 +37,15 @@ def no_open_goals():
         yield mock_load
 
 
+@pytest.fixture(autouse=True)
+def no_user_no_similar_memories():
+    with (
+        patch.object(extraction.crud_users, "get", AsyncMock(return_value=None)),
+        patch.object(extraction, "search_similar_memories", AsyncMock(return_value=[])),
+    ):
+        yield
+
+
 def _common_patches(result: MemoryExtractionResult, record_id=None):
     return (
         patch.object(extraction, "call_extraction_llm", AsyncMock(return_value=result)),
@@ -55,7 +64,11 @@ class TestRunMemoryExtractionPipeline:
         record_id = uuid4()
 
         with (
-            patch.object(extraction, "call_extraction_llm", AsyncMock(return_value=make_result([]))),
+            patch.object(
+                extraction,
+                "call_extraction_llm",
+                AsyncMock(return_value=MemoryExtractionResult(summary="s", facts=["likes milk"])),
+            ),
             patch.object(extraction, "embed_text", AsyncMock(return_value=[0.1] * 384)),
             patch.object(
                 extraction.crud_memory_extraction_records, "create", AsyncMock(return_value={"id": record_id})
@@ -68,7 +81,7 @@ class TestRunMemoryExtractionPipeline:
                 db=mock_db, user_id=user_id, source_type="conversation", source_channel="in_app", content="Buy milk"
             )
 
-        assert record == {"id": record_id}
+        assert record.records == [{"id": record_id}]
         mock_embed_create.assert_called_once()
         mock_task_create.assert_not_called()
 
@@ -152,7 +165,7 @@ class TestRunMemoryExtractionPipeline:
                 embed=False,
             )
 
-        assert record == {"id": record_id}
+        assert record.records == [{"id": record_id}]
         mock_embed_text.assert_not_called()
         mock_embed_create.assert_not_called()
         mock_db.commit.assert_called_once()
@@ -341,7 +354,9 @@ class TestTaskGoalLink:
         created, mock_llm, _ = await self._created_task(mock_db, candidate, self.GOALS)
         assert created.goal_id == self.GOALS[0]["id"]
         assert created.goal_id_manually_set is False  # an AI link is never sticky
-        mock_llm.assert_called_once_with(ANY, "x", self.GOALS)  # ANY = the pipeline's user_id
+        mock_llm.assert_called_once_with(
+            ANY, "x", self.GOALS, redactor=ANY, source_type="email", sent_at=None, header="", role=None, handled=[]
+        )  # ANY = the pipeline's user_id
 
     @pytest.mark.asyncio
     async def test_unsure_link_is_not_saved(self, mock_db):
@@ -409,7 +424,11 @@ class TestExtractionHardening:
     @pytest.mark.asyncio
     async def test_prompt_version_is_stored_on_the_record(self, mock_db):
         with (
-            patch.object(extraction, "call_extraction_llm", AsyncMock(return_value=make_result([]))),
+            patch.object(
+                extraction,
+                "call_extraction_llm",
+                AsyncMock(return_value=make_result([ExtractedTaskCandidate(title="t", confidence=0.1)])),
+            ),
             patch.object(extraction, "embed_text", AsyncMock(return_value=[0.1] * 384)),
             patch.object(
                 extraction.crud_memory_extraction_records, "create", AsyncMock(return_value={"id": uuid4()})

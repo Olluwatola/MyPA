@@ -21,7 +21,7 @@ from fastapi.responses import StreamingResponse
 from ...core.db.database import local_session
 from ...core.exceptions.http_exceptions import UnauthorizedException
 from ...core.realtime.stream import encode_agent_step, encode_event, stream_channel
-from ...core.security import TokenType, verify_token
+from ...core.security import TokenType, decode_token_ignoring_expiry, issued_before_password_change, verify_token
 from ...core.utils import cache
 from ...crud.crud_messages import crud_messages
 from ...crud.crud_users import crud_users
@@ -81,7 +81,16 @@ async def _replay(user_id: uuid_pkg.UUID, after_seq: int) -> AsyncGenerator[str,
         yield encode_event(row)
 
 
-async def _event_stream(request: Request, user_id: uuid_pkg.UUID, after_seq: int | None) -> AsyncGenerator[str, None]:
+async def _signed_out(token: str) -> bool:
+    """A password change since this stream's token was issued. Expiry alone doesn't close an open stream."""
+    payload = decode_token_ignoring_expiry(token)
+    async with local_session() as db:
+        return payload is None or await issued_before_password_change(payload, db)
+
+
+async def _event_stream(
+    request: Request, user_id: uuid_pkg.UUID, after_seq: int | None, token: str
+) -> AsyncGenerator[str, None]:
     """Replay (if the client sent a `Last-Event-ID`) then subscribe. Duplicates across the two paths
     are deduped client-side by `seq`. Unsubscribes and closes the pub/sub connection on disconnect so
     nothing leaks."""
@@ -98,6 +107,8 @@ async def _event_stream(request: Request, user_id: uuid_pkg.UUID, after_seq: int
                 break
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=KEEPALIVE_SECONDS)
             if message is None:
+                if await _signed_out(token):
+                    break
                 yield ": keep-alive\n\n"
                 continue
             data = message["data"]
@@ -122,7 +133,7 @@ async def stream(
     user = await _authenticate(token)
     after_seq = _parse_seq(request.headers.get("last-event-id")) or _parse_seq(last_event_id)
     return StreamingResponse(
-        _event_stream(request, user["id"], after_seq),
+        _event_stream(request, user["id"], after_seq, token),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
     )

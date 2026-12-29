@@ -1,7 +1,7 @@
 """Unit tests for user registration, the current-user endpoint, and the Settings "Account"
 routes (password change + delete account, Feature Fc)."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import Response
@@ -75,7 +75,7 @@ class TestPatchPassword:
         ):
             mock_crud.update = AsyncMock()
             with pytest.raises(UnauthorizedException):
-                await patch_current_user_password(body=body, current_user=current_user_dict, db=mock_db)
+                await patch_current_user_password(body=body, response=Mock(), current_user=current_user_dict, db=mock_db)
             mock_crud.update.assert_not_called()
 
     @pytest.mark.asyncio
@@ -84,7 +84,7 @@ class TestPatchPassword:
         with patch(f"{MODULE}.crud_users") as mock_crud:
             mock_crud.update = AsyncMock()
             with pytest.raises(BadRequestException, match="Google"):
-                await patch_current_user_password(body=body, current_user=oauth_user_dict, db=mock_db)
+                await patch_current_user_password(body=body, response=Mock(), current_user=oauth_user_dict, db=mock_db)
             mock_crud.update.assert_not_called()
 
     @pytest.mark.asyncio
@@ -96,10 +96,13 @@ class TestPatchPassword:
             patch(f"{MODULE}.get_password_hash", return_value="new-hash") as mock_hash,
         ):
             mock_crud.update = AsyncMock()
-            await patch_current_user_password(body=body, current_user=current_user_dict, db=mock_db)
+            response = Mock()
+            await patch_current_user_password(body=body, response=response, current_user=current_user_dict, db=mock_db)
 
+        assert response.set_cookie.call_args.kwargs["key"] == "refresh_token"  # this device stays signed in
         mock_hash.assert_called_once_with("newpass123")
-        assert mock_crud.update.call_args.kwargs["object"] == {"hashed_password": "new-hash"}
+        saved = mock_crud.update.call_args.kwargs["object"]
+        assert saved["hashed_password"] == "new-hash" and saved["password_changed_at"]
         assert mock_crud.update.call_args.kwargs["id"] == current_user_dict["id"]
 
 

@@ -21,7 +21,8 @@ def _tool(handler) -> Tool:
 def _write_tool(handler, name: str = "create_task") -> Tool:
     definition = ToolDefinition(name=name, description="d", parameters={"type": "object", "properties": {}})
     return Tool(
-        definition=definition, handler=handler, writes=True, confirm_label=lambda a: f"Create {a.get('title')}?"
+        definition=definition, handler=handler, writes=True, always_allowed=True,
+        confirm_label=lambda a: f"Create {a.get('title')}?",
     )
 
 
@@ -314,3 +315,6 @@ class TestVerifyBeforeClaim:
         assert isinstance(result, AgentResult)
         assert result.verified is True
         assert result.text == "Actually, I couldn't."
+        # The failed action isn't offered again, so it can't ask for a second approval.
+        offered = [t.name for t in svc.complete.call_args_list[1].kwargs["tools"]]
+        assert "create_task" not in offered

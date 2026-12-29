@@ -4,7 +4,9 @@ construction. Structured output maps to the native `response_format: {type:
 "json_schema", ...}` mechanism; tool calling maps to the native `tools` / `tool_calls`
 mechanism (qwen2.5 on Ollama supports it)."""
 
+import asyncio
 import json
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -17,7 +19,30 @@ from ..provider import LlmCompletionResult, LlmMessage, LlmProviderCompletionReq
 _TOOL_CHOICE_MAP = {"auto": "auto", "any": "required", "none": "none"}
 
 
+def _strict_schema(schema: Any) -> Any:
+    """Copy of a JSON schema meeting OpenAI's strict structured-output rules, which OpenAI-family hosts
+    (e.g. Azure behind OpenRouter) enforce: every object gets `additionalProperties: false` (unless it
+    already sets it, e.g. a map) and lists every property in `required`. Pydantic optional fields are
+    already `anyOf [..., null]`, so they stay optional in practice — the model just sends null.
+    Returns a copy: the caller's schema is a shared module constant, possibly used by another tier."""
+    if isinstance(schema, list):
+        return [_strict_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    strict = {key: _strict_schema(value) for key, value in schema.items()}
+    if strict.get("type") == "object" or "properties" in strict:
+        strict.setdefault("additionalProperties", False)
+        if "properties" in strict:
+            strict["required"] = list(strict["properties"])
+    return strict
+
+
 class OpenAiCompatibleLlmProvider:
+    def _reported_cost(self, usage: dict) -> Decimal | None:
+        """OpenRouter puts the charge in `usage.cost` (1 credit = $1). Other providers don't."""
+        cost = usage.get("cost") if self._provider_label == "openrouter" else None
+        return None if cost is None else Decimal(str(cost))
+
     def __init__(self, base_url: str, api_key: str, model: str, provider_label: str = "openai_compatible"):
         self._base_url = base_url
         self._api_key = api_key
@@ -32,9 +57,14 @@ class OpenAiCompatibleLlmProvider:
         if request.max_tokens is not None:
             body["max_tokens"] = request.max_tokens
         if request.response_format:
+            schema = request.response_format.schema_
+            # shortcut: Gemini's endpoint is left as-is (it works today and its additionalProperties
+            # support is unverified); drop this exception once Gemini is live-checked with it.
+            if self._provider_label != "gemini":
+                schema = _strict_schema(schema)
             body["response_format"] = {
                 "type": "json_schema",
-                "json_schema": {"name": request.response_format.name, "schema": request.response_format.schema_},
+                "json_schema": {"name": request.response_format.name, "schema": schema},
             }
         if request.tools:
             body["tools"] = [
@@ -52,17 +82,17 @@ class OpenAiCompatibleLlmProvider:
         async with httpx.AsyncClient() as client:
 
             async def _post() -> httpx.Response:
-                return await client.post(
-                    f"{self._base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {self._api_key}", "content-type": "application/json"},
-                    json=body,
-                    # Read timeout is a ceiling on one model call: high enough for a slow cloud
-                    # "thinking" turn (observed ~166s on Gemini), low enough that a genuinely hung
-                    # call surfaces in minutes, not 10. Connect stays short so a down server fails
-                    # fast. shortcut: 240s suits the cloud tiers; bump it back toward 600s if you
-                    # switch a tier to local CPU Ollama, whose cold-load call can run far longer.
-                    timeout=httpx.Timeout(240.0, connect=15.0),
-                )
+                # httpx limits each chunk, not the whole answer, so the attempt is timed too.
+                try:
+                    async with asyncio.timeout(request.timeout_seconds):
+                        return await client.post(
+                            f"{self._base_url}/chat/completions",
+                            headers={"Authorization": f"Bearer {self._api_key}", "content-type": "application/json"},
+                            json=body,
+                            timeout=httpx.Timeout(request.timeout_seconds, connect=15.0),
+                        )
+                except TimeoutError as exc:
+                    raise httpx.ReadTimeout("The model call took too long.") from exc
 
             response = await execute_with_retry(_post)
 
@@ -83,6 +113,7 @@ class OpenAiCompatibleLlmProvider:
             usage=LlmUsage(
                 prompt_tokens=data["usage"]["prompt_tokens"],
                 completion_tokens=data["usage"]["completion_tokens"],
+                cost_usd=self._reported_cost(data["usage"]),
             ),
             tool_calls=self._extract_tool_calls(message),
             stop_reason="tool_use" if choices[0].get("finish_reason") == "tool_calls" else "end_turn",

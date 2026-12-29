@@ -113,12 +113,20 @@ class TestClampItem:
         assert "…[MID]…" in out
 
 
+def _pref(detail):
+    return {"category": "c", "detail": detail}
+
+
 class TestLoadPreferences:
     @pytest.mark.asyncio
     async def test_flattens_dedupes_and_caps(self):
         db = MagicMock()
         scalar_result = MagicMock()
-        scalar_result.scalars.return_value.all.return_value = [["mornings", "tea"], ["tea", "cycling"], []]
+        scalar_result.scalars.return_value.all.return_value = [
+            [_pref("mornings"), _pref("tea")],
+            [_pref("tea"), _pref("cycling")],
+            [],
+        ]
         db.execute = AsyncMock(return_value=scalar_result)
 
         with patch.object(context.settings, "CHAT_MAX_PREFERENCES", 10):
@@ -130,7 +138,7 @@ class TestLoadPreferences:
     async def test_caps_at_the_limit(self):
         db = MagicMock()
         scalar_result = MagicMock()
-        scalar_result.scalars.return_value.all.return_value = [["a", "b", "c"]]
+        scalar_result.scalars.return_value.all.return_value = [[_pref("a"), _pref("b"), _pref("c")]]
         db.execute = AsyncMock(return_value=scalar_result)
 
         with patch.object(context.settings, "CHAT_MAX_PREFERENCES", 2):

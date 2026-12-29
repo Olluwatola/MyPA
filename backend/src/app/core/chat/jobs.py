@@ -15,16 +15,20 @@ from ...crud.crud_messages import crud_messages
 from ...crud.crud_users import crud_users
 from ...schemas.message import MessageCreateInternal, MessageRead
 from ..db.database import local_session
+from ..llm.approvals import answer_typed
 from ..llm.chat import generate_chat_reply
 from ..llm.conversation import ConversationReply
+from ..llm.deadline import TIMEOUT_REPLY, TIMEOUTS, chat_deadline, log_timeout
 from ..llm.service import BudgetExceededError
 from ..logger import logging
 from ..realtime.stream import publish_agent_step, publish_message
 from ..utils import cache
+from .deletion import conversation_exists
 
 logger = logging.getLogger(__name__)
 
 DAILY_LIMIT_REPLY = "You've reached today's AI usage limit. Please try again tomorrow."
+FAILED_REPLY = "Sorry, I couldn't answer that just now — something went wrong on my side. Please try again in a moment."
 
 
 async def _newest_interrupt(db: Any, user_id: uuid_pkg.UUID, conversation_id: uuid_pkg.UUID) -> dict[str, Any] | None:
@@ -34,7 +38,7 @@ async def _newest_interrupt(db: Any, user_id: uuid_pkg.UUID, conversation_id: uu
         db=db,
         user_id=user_id,
         conversation_id=conversation_id,
-        type="interrupt",
+        type__in=["interrupt", "task_confirmation"],
         sort_columns="seq",
         sort_orders="desc",
         limit=1,
@@ -60,6 +64,8 @@ async def run_chat_reply(ctx: dict[str, Any], user_id: str, conversation_id: str
         if not user:
             logger.warning(f"Chat reply for unknown user {user_id}; dropping.")
             return
+        if not await conversation_exists(db, conversation_uuid):
+            return  # deleted while the job waited
 
         # Live action-trace: publish one ephemeral "thinking" step per tool the agent runs. Best-effort
         # (never persisted, never replayed), so it never affects the reply the user actually gets.
@@ -72,14 +78,38 @@ async def run_chat_reply(ctx: dict[str, Any], user_id: str, conversation_id: str
             step += 1
             await publish_agent_step(cache.client, user_uuid, conversation_uuid, tool_name, step)
 
+        latest: Any = await crud_messages.get_multi(
+            db=db, user_id=user_uuid, conversation_id=conversation_uuid, role="user", type="text",
+            sort_columns="seq", sort_orders="desc", limit=1, schema_to_select=MessageRead, return_total_count=False,
+        )
+        if latest["data"] and await answer_typed(
+            db, user_uuid, conversation_uuid, latest["data"][0]["content"], channel="in_app", queue=ctx["redis"]
+        ):
+            return  # the resumed run sends the reply
+
         try:
-            reply = await generate_chat_reply(db, user_uuid, conversation_uuid, on_step=on_step)
+            async with chat_deadline():
+                reply = await generate_chat_reply(db, user_uuid, conversation_uuid, on_step=on_step)
         except BudgetExceededError:
             logger.info(f"User {user_id} hit the daily token cap; sending the fixed limit reply.")
             reply = ConversationReply(text=DAILY_LIMIT_REPLY)
+        except TIMEOUTS:
+            logger.warning(f"Chat reply for user {user_id} took too long.")
+            await db.rollback()
+            await log_timeout(db, user_uuid, conversation_uuid)
+            reply = ConversationReply(text=TIMEOUT_REPLY)
+        except Exception:
+            # Single-attempt job: without a reply the open chat waits on the thinking dots forever.
+            # shortcut: an ARQ timeout cancels the job (CancelledError, not Exception), so it still hangs.
+            logger.exception(f"Chat reply failed for user {user_id}; sending the fixed failure reply.")
+            await db.rollback()
+            reply = ConversationReply(text=FAILED_REPLY)
+
+        if not await conversation_exists(db, conversation_uuid):
+            return  # deleted while the reply was being written
 
         if reply.interrupt:
-            # The `ask` interrupt message is already stored by generate_chat_reply; publish that row.
+            # The question (ask or confirmation) is already stored by generate_chat_reply; publish that row.
             published = await _newest_interrupt(db, user_uuid, conversation_uuid)
         else:
             published = await crud_messages.create(

@@ -1,4 +1,5 @@
 import uuid as uuid_pkg
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -7,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...api.dependencies import get_current_user
+from ...core.chat.deletion import delete_conversations
 from ...core.db.database import async_get_db
 from ...core.exceptions.http_exceptions import NotFoundException
 from ...core.llm.extraction import run_memory_extraction_pipeline
@@ -28,19 +30,22 @@ class MemoryIngestRequest(BaseModel):
     content: Annotated[str, Field(min_length=1, examples=["Remind me to send the invoice to Acme by Friday."])]
 
 
-@router.post("/ingest", response_model=MemoryExtractionRecordRead, status_code=201)
+@router.post("/ingest", response_model=list[MemoryExtractionRecordRead], status_code=201)
 async def write_memory_ingest(
     payload: MemoryIngestRequest,
     current_user: Annotated[dict, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(async_get_db)],
-) -> dict[str, Any]:
-    return await run_memory_extraction_pipeline(
+) -> list[dict[str, Any]]:
+    """The memories saved — an empty list when there was nothing worth keeping."""
+    outcome = await run_memory_extraction_pipeline(
         db=db,
         user_id=current_user["id"],
         source_type=payload.source_type,
         source_channel=payload.source_channel,
         content=payload.content,
+        sent_at=datetime.now(UTC),
     )
+    return outcome.records
 
 
 @router.get("", response_model=PaginatedListResponse[MemoryItemRead], status_code=200)
@@ -62,6 +67,7 @@ async def read_memory(
         sort_columns=["created_at", "id"],
         sort_orders=["desc", "desc"],
         user_id=current_user["id"],
+        superseded_at=None,  # replaced or retracted memories are hidden, not erased
     )
     return paginated_response(crud_data=crud_data, page=page, items_per_page=items_per_page)
 
@@ -71,12 +77,15 @@ async def erase_all_memory(
     current_user: Annotated[dict, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(async_get_db)],
 ) -> dict[str, int]:
-    """Clear my memory — hard-deletes every memory item the user owns (embeddings cascade at
-    the DB). Does not touch the account."""
+    """Clear my memory — hard-deletes every memory item and chat the user owns (embeddings and messages
+    cascade at the DB). Tasks, goals, briefing rules and the account stay."""
     count = await crud_memory_extraction_records.count(db=db, user_id=current_user["id"])
     if count:
-        await crud_memory_extraction_records.db_delete(db=db, allow_multiple=True, user_id=current_user["id"])
-    return {"deleted": count}
+        await crud_memory_extraction_records.db_delete(
+            db=db, allow_multiple=True, commit=False, user_id=current_user["id"]
+        )
+    conversations = await delete_conversations(db, current_user["id"])  # commits both
+    return {"deleted": count, "conversations": conversations}
 
 
 @router.delete("/{memory_id}", status_code=204)

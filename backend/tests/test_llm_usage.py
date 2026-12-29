@@ -100,3 +100,32 @@ class TestReadUsageEndpoint:
             current_user={"id": uuid7(), "is_superuser": True}, db=self._db_with_no_rows(), user_id=other
         )
         assert result.user_id == other
+
+
+class TestReportedCost:
+    @pytest.mark.parametrize(
+        ("reported", "stored", "version"),
+        [
+            (Decimal("0.0123"), Decimal("0.0123"), "openrouter"),
+            (Decimal(0), Decimal(0), "openrouter"),
+            (None, Decimal("11.25"), usage_module.PRICE_VERSION),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_the_charge_in_the_reply_wins_over_the_price_table(self, reported, stored, version):
+        created = AsyncMock()
+
+        @asynccontextmanager
+        async def fake_session():
+            yield Mock()
+
+        result = _result()
+        result.usage.cost_usd = reported
+        with (
+            patch.object(usage_module, "local_session", fake_session),
+            patch.object(usage_module.crud_llm_usage, "create", created),
+        ):
+            await record_usage(user_id=uuid7(), call_type="agent", tier="medium", result=result)
+
+        obj = created.call_args.kwargs["object"]
+        assert (obj.cost_usd, obj.price_version) == (stored, version)

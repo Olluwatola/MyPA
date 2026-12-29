@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict
 # unattributed usage is the one failure a billing ledger must not allow.
 LlmCallType = Literal[
     "extraction",
+    "memory_judge",
+    "duplicate_judge",
     "conversation",
     "briefing",
     "briefing_follow_up",

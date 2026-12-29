@@ -1,6 +1,7 @@
 """Same shape as test_anthropic_provider.py, asserting response_format maps to the
 native `json_schema` response-format mechanism instead of a forced tool call."""
 
+from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -113,8 +114,63 @@ class TestOpenAiCompatibleLlmProviderRequestShape:
         body = mock_post.call_args.kwargs["json"]
         assert body["response_format"] == {
             "type": "json_schema",
-            "json_schema": {"name": "record_memory_extraction", "schema": {"type": "object"}},
+            "json_schema": {
+                "name": "record_memory_extraction",
+                "schema": {"type": "object", "additionalProperties": False},
+            },
         }
+
+    @pytest.mark.asyncio
+    async def test_response_format_made_strict_without_mutating_the_schema(self):
+        provider = OpenAiCompatibleLlmProvider(
+            base_url="https://openrouter.ai/api/v1", api_key="k", model="openai/gpt-5-nano", provider_label="openrouter"
+        )
+        schema = {
+            "type": "object",
+            "properties": {
+                "reply": {"type": "string"},
+                "pick": {"anyOf": [{"$ref": "#/$defs/Pick"}, {"type": "null"}]},
+            },
+            "$defs": {
+                "Pick": {"type": "object", "properties": {"id": {"type": "string"}}},
+                "Tags": {"type": "object", "additionalProperties": {"type": "string"}},  # a map: left as-is
+            },
+        }
+        request = LlmProviderCompletionRequest(
+            messages=[LlmMessage(role="user", content="Hi")],
+            response_format=LlmProviderResponseFormat(name="reply_to_user", schema_=schema),
+        )
+
+        mock_post = AsyncMock(return_value=make_response(200, SUCCESS_BODY))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            await provider.complete(request)
+
+        sent = mock_post.call_args.kwargs["json"]["response_format"]["json_schema"]["schema"]
+        assert sent["additionalProperties"] is False
+        assert sent["required"] == ["reply", "pick"]  # every property, optional ones included
+        assert sent["$defs"]["Pick"]["required"] == ["id"]
+        assert sent["$defs"]["Pick"]["additionalProperties"] is False
+        assert sent["$defs"]["Tags"]["additionalProperties"] == {"type": "string"}
+        assert "additionalProperties" not in schema and "required" not in schema  # shared constant untouched
+
+    @pytest.mark.asyncio
+    async def test_gemini_response_format_schema_sent_unchanged(self):
+        provider = OpenAiCompatibleLlmProvider(
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            api_key="k",
+            model="gemini-3.5-flash",
+            provider_label="gemini",
+        )
+        request = LlmProviderCompletionRequest(
+            messages=[LlmMessage(role="user", content="Hi")],
+            response_format=LlmProviderResponseFormat(name="x", schema_={"type": "object"}),
+        )
+
+        mock_post = AsyncMock(return_value=make_response(200, SUCCESS_BODY))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            await provider.complete(request)
+
+        assert mock_post.call_args.kwargs["json"]["response_format"]["json_schema"]["schema"] == {"type": "object"}
 
     @pytest.mark.asyncio
     async def test_tool_definitions_serialized_and_choice_mapped(self):
@@ -235,6 +291,21 @@ class TestOpenAiCompatibleLlmProviderRequestShape:
         assert exc_info.value.status_code == 502
 
     @pytest.mark.asyncio
+    async def test_402_out_of_credits_maps_to_bad_gateway(self):
+        provider = OpenAiCompatibleLlmProvider(
+            base_url="https://openrouter.ai/api/v1", api_key="k", model="openai/gpt-5-mini", provider_label="openrouter"
+        )
+        request = LlmProviderCompletionRequest(messages=[LlmMessage(role="user", content="Hi")])
+
+        mock_post = AsyncMock(return_value=make_response(402, {"error": {"message": "Insufficient credits"}}))
+        with patch.object(httpx.AsyncClient, "post", mock_post):
+            with pytest.raises(HTTPException) as exc_info:
+                await provider.complete(request)
+
+        assert exc_info.value.status_code == 502
+        mock_post.assert_awaited_once()  # not retried
+
+    @pytest.mark.asyncio
     async def test_401_maps_to_unauthorized(self):
         provider = OpenAiCompatibleLlmProvider(
             base_url="https://api.openai.com/v1", api_key="bad-key", model="gpt-5-mini", provider_label="openai"
@@ -281,3 +352,24 @@ class TestOpenAiCompatibleLlmProviderRequestShape:
 
         assert mock_post.call_count == 2
         assert fake_client_class.instances_created == 1
+
+
+class TestReportedCost:
+    @pytest.mark.parametrize(
+        ("label", "usage", "expected"),
+        [
+            ("openrouter", {"cost": 0.0000123}, Decimal("0.0000123")),
+            ("openrouter", {"cost": 0}, Decimal(0)),
+            ("openrouter", {}, None),
+            ("openai", {"cost": 5}, None),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_cost_is_taken_from_openrouter_only(self, label, usage, expected):
+        body = {**SUCCESS_BODY, "usage": {**SUCCESS_BODY["usage"], **usage}}
+        post = AsyncMock(return_value=make_response(200, body))
+        provider = OpenAiCompatibleLlmProvider(base_url="https://x.test/v1", api_key="k", model="m", provider_label=label)
+        with patch.object(httpx, "AsyncClient", make_fake_async_client_class(post)):
+            result = await provider.complete(LlmProviderCompletionRequest(messages=[LlmMessage(role="user", content="Hi")]))
+        assert result.usage.cost_usd == expected
+        assert (result.usage.prompt_tokens, result.usage.completion_tokens) == (10, 5)

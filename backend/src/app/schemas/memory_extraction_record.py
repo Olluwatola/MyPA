@@ -35,10 +35,18 @@ class ExtractedGoal(BaseModel):
     horizon: Literal["short_term", "long_term"] | None = None
     target_date: date | None = None
     confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    # The shortest verbatim phrase from the source that justifies it (1.17) — becomes origin.excerpt.
+    evidence: str | None = Field(
+        default=None, description="The shortest verbatim phrase from the source that makes this a goal, <= 200 chars."
+    )
+    asks_user: bool = Field(
+        default=False,
+        description="True only if this asks the user themselves, by name or as part of a group they are in.",
+    )
 
 
 class ExtractedPreference(BaseModel):
-    """Persisted for Phase 2 — not read by anything in Phase 1."""
+    """A lasting preference; `load_preferences` puts `detail` into prompts."""
 
     category: str
     detail: str
@@ -55,6 +63,14 @@ class ExtractedTaskCandidate(BaseModel):
     urgency: Literal["low", "medium", "high"] = "medium"
     effort_level: Literal["deep_focus", "light_focus", "passive"] | None = None
     confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    # The shortest verbatim phrase from the source that justifies it (1.17) — becomes origin.excerpt.
+    evidence: str | None = Field(
+        default=None, description="The shortest verbatim phrase from the source that makes this a task, <= 200 chars."
+    )
+    asks_user: bool = Field(
+        default=False,
+        description="True only if this asks the user themselves, by name or as part of a group they are in.",
+    )
     # The LLM's pick from the numbered open-goal list in its prompt, and how sure it is.
     goal_ref: int | None = None
     goal_link_confidence: Annotated[float | None, Field(ge=0.0, le=1.0)] = None
@@ -68,6 +84,9 @@ class MemoryExtractionResult(BaseModel):
     `LlmProviderResponseFormat.schema_` passed into `run_with_validation_retry`."""
 
     summary: str
+    facts: list[str] = Field(
+        default_factory=list, description="Lasting facts worth remembering, one self-contained sentence each."
+    )
     entities: list[ExtractedEntity] = Field(default_factory=list)
     relationships: list[ExtractedRelationship] = Field(default_factory=list)
     goals: list[ExtractedGoal] = Field(default_factory=list)
@@ -104,8 +123,8 @@ class MemoryExtractionRecordBase(BaseModel):
 class MemoryExtractionRecordCreate(MemoryExtractionRecordBase):
     """Append-only — created internally by the extraction pipeline, never posted
     directly by a client. Reused for FastCRUD's Update/UpdateInternal/Delete generic
-    slots too (same trick as `TokenBlacklistUpdate`): nothing in this slice ever updates
-    or deletes a record."""
+    slots too (same trick as `TokenBlacklistUpdate`): the only update is the pipeline marking
+    a row superseded."""
 
 
 class MemoryExtractionRecordRead(TimestampSchema, MemoryExtractionRecordBase, UUIDSchema):
@@ -125,6 +144,7 @@ class MemoryItemRead(UUIDSchema):
 
 
 class MemoryDeleteAllRead(BaseModel):
-    """`deleted` is how many of the user's memory items the clear removed."""
+    """How many memory items and chats the clear removed."""
 
     deleted: int
+    conversations: int

@@ -7,6 +7,7 @@ import type { components } from "@/lib/api/schema";
 import { renderWithProviders } from "@/test/render";
 import { API, server } from "@/test/server";
 import { BriefingSection } from "./briefing-section";
+import { HoursSection } from "./hours-section";
 
 type BriefingSettings = components["schemas"]["BriefingSettingsRead"];
 
@@ -20,6 +21,12 @@ function serve(settings: Partial<BriefingSettings> = {}) {
     timezone: "Europe/London",
     briefing_telegram_enabled: true,
     next_briefing_at: "2026-12-03T07:00:00Z",
+    awake_start: "07:00:00",
+    awake_end: "22:00:00",
+    work_start: "09:00:00",
+    work_end: "17:00:00",
+    work_days: [0, 1, 2, 3, 4],
+    nicknames: "",
     ...settings,
   };
   server.use(
@@ -66,6 +73,15 @@ describe("BriefingSection", () => {
     await userEvent.selectOptions(await screen.findByLabelText("Time zone"), "America/New_York");
 
     await waitFor(() => expect(patches).toEqual([{ timezone: "America/New_York" }]));
+  });
+
+  it("saves a work day being ticked", async () => {
+    serve();
+    renderWithProviders(<HoursSection />);
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Sat" }));
+
+    await waitFor(() => expect(patches).toEqual([{ work_days: [0, 1, 2, 3, 4, 5] }]));
   });
 
   it("hides the next-briefing line when briefings are off", async () => {

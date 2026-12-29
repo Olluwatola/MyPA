@@ -1,12 +1,13 @@
 "use client";
 
-import { PencilIcon, PlusIcon } from "lucide-react";
+import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { useTimeZone } from "@/lib/auth/use-session";
 import type { components } from "@/lib/api/schema";
-import { useRenameConversation } from "@/lib/chat/queries";
+import { useDeleteConversation, useRenameConversation } from "@/lib/chat/queries";
 import { dayOf, formatDay, todayIn } from "@/lib/format/date";
 import { formatTime } from "@/lib/chat/format";
 import { cn } from "@/lib/utils";
@@ -23,11 +24,15 @@ type ConversationListProps = {
   selectedId: string | null;
   onSelect: (id: string) => void;
   onNew: () => void;
+  onDeleted: (id: string) => void;
   creating?: boolean;
 };
 
-export function ConversationList({ conversations, selectedId, onSelect, onNew, creating }: ConversationListProps) {
+export function ConversationList({ conversations, selectedId, onSelect, onNew, onDeleted, creating }: ConversationListProps) {
   const timeZone = useTimeZone();
+  // Held here, not in the row: the row goes away with the conversation.
+  const remove = useDeleteConversation();
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   return (
     <div className="flex h-full flex-col">
@@ -45,10 +50,22 @@ export function ConversationList({ conversations, selectedId, onSelect, onNew, c
               active={conversation.id === selectedId}
               timeZone={timeZone}
               onSelect={() => onSelect(conversation.id!)}
+              onDelete={() => setDeleting(conversation.id!)}
             />
           </li>
         ))}
       </ul>
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(open) => !open && setDeleting(null)}
+        title="Delete this conversation?"
+        description="Its messages are erased. Tasks, goals and learned facts stay. Telegram keeps its own copy. This can't be undone."
+        confirmLabel="Delete conversation"
+        onConfirm={() => {
+          const id = deleting!;
+          remove.mutate(id, { onSuccess: () => onDeleted(id) });
+        }}
+      />
     </div>
   );
 }
@@ -58,11 +75,13 @@ function ConversationRow({
   active,
   timeZone,
   onSelect,
+  onDelete,
 }: {
   conversation: Conversation;
   active: boolean;
   timeZone: string;
   onSelect: () => void;
+  onDelete: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(conversation.title);
@@ -122,6 +141,14 @@ function ConversationRow({
           <PencilIcon aria-hidden className="size-4" />
         </button>
       )}
+      <button
+        type="button"
+        onClick={onDelete}
+        aria-label={`Delete conversation: ${conversation.title}`}
+        className="shrink-0 rounded-md p-1 text-ink-3 hover:bg-muted hover:text-danger"
+      >
+        <Trash2Icon aria-hidden className="size-4" />
+      </button>
     </div>
   );
 }

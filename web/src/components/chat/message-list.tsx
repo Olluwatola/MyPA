@@ -39,6 +39,10 @@ export function MessageList({ messages, timeZone, liveIds, onRetry }: MessageLis
   );
 }
 
+function isMultiselect(message: Message) {
+  return !!(message.payload && "multiselect" in message.payload && (message.payload as InterruptPayload).multiselect);
+}
+
 export function MessageItem({
   message,
   timeZone,
@@ -55,12 +59,11 @@ export function MessageItem({
   switch (message.type) {
     case "briefing":
       return <BriefingCard message={message} timeZone={timeZone} />;
-    case "interrupt": {
-      const multiselect = !!(message.payload && "multiselect" in message.payload && (message.payload as InterruptPayload).multiselect);
-      return <AssistantWithPills message={message} timeZone={timeZone} live={live} multiselect={multiselect} freeText />;
-    }
+    case "interrupt":
+      return <AssistantWithPills message={message} timeZone={timeZone} live={live} multiselect={isMultiselect(message)} freeText />;
     case "task_confirmation":
-      return <AssistantWithPills message={message} timeZone={timeZone} live={live} />;
+      // Buttons here; a clear typed yes or no is matched on the server.
+      return <AssistantWithPills message={message} timeZone={timeZone} live={live} multiselect={isMultiselect(message)} />;
     case "scouring_suggestion":
       return (
         <AssistantWithPills

@@ -8,9 +8,11 @@ the new rate.
 shortcut: prices live in code + redeploy. Promote to a DB price table only if prices ever need
 editing without a deploy.
 
-NOTE: the USD rates below are placeholders pending confirmation against each provider's live
-pricing page (plan §5/§10). They are the right *structure*; the *numbers* must be checked before
-any real invoicing. Unknown model -> cost 0 + a loud warning keeps the ledger safe until then.
+Rates read from the providers' pricing pages on 2026-12-28. OpenRouter calls are stored with the cost the
+reply reports (usage.py), so their rows here are only the fallback. Unknown model -> cost 0 + a warning.
+
+shortcut: base rates only. Haiku 5.5 costs more above 100k prompt tokens and Gemini Pro above 200k; our inputs
+are capped far below that. Add tiers if the caps ever rise that high.
 """
 
 from decimal import Decimal
@@ -20,7 +22,7 @@ from ..logger import logging
 
 logger = logging.getLogger(__name__)
 
-PRICE_VERSION = "2026-12-04"  # bump whenever a rate below changes
+PRICE_VERSION = "2026-12-28"  # bump whenever a rate below changes
 
 _MTOK = Decimal(1_000_000)
 
@@ -32,15 +34,23 @@ class ModelPrice(NamedTuple):
 
 # Keys are the real model strings that come back on `result.model` (see config LlmTierSettings).
 MODEL_PRICES: dict[str, ModelPrice] = {
-    "claude-opus-5": ModelPrice(Decimal("15"), Decimal("75")),
-    "claude-sonnet-5": ModelPrice(Decimal("3"), Decimal("15")),
+    "claude-opus-5": ModelPrice(Decimal("5"), Decimal("25")),
+    "claude-sonnet-5": ModelPrice(Decimal("2"), Decimal("10")),
+    "claude-haiku-5-5": ModelPrice(Decimal("0.10"), Decimal("0.50")),
     "claude-haiku-4-5": ModelPrice(Decimal("1"), Decimal("5")),
     "gpt-5": ModelPrice(Decimal("1.25"), Decimal("10")),
     "gpt-5-mini": ModelPrice(Decimal("0.25"), Decimal("2")),
     "gpt-5-nano": ModelPrice(Decimal("0.05"), Decimal("0.40")),
-    "gemini-3.1-pro-preview": ModelPrice(Decimal("1.25"), Decimal("10")),
+    "gemini-3.1-pro-preview": ModelPrice(Decimal("2"), Decimal("12")),
+    # Not on the pricing page on 2026-12-28; kept as it was.
     "gemini-3.5-flash": ModelPrice(Decimal("0.30"), Decimal("2.50")),
-    "gemini-3.5-flash-lite": ModelPrice(Decimal("0.10"), Decimal("0.40")),
+    "gemini-3.5-flash-lite": ModelPrice(Decimal("0.30"), Decimal("2.50")),
+    # OpenRouter reports its own "vendor/model" ids; same rates as the vendor's direct price.
+    "anthropic/claude-opus-5": ModelPrice(Decimal("5"), Decimal("25")),
+    "anthropic/claude-haiku-5.5": ModelPrice(Decimal("0.10"), Decimal("0.50")),
+    "google/gemma-4-26b-a4b-it:free": ModelPrice(Decimal(0), Decimal(0)),
+    "openai/gpt-5-mini": ModelPrice(Decimal("0.25"), Decimal("2")),
+    "openai/gpt-5-nano": ModelPrice(Decimal("0.05"), Decimal("0.40")),
     # Self-hosted Ollama models cost nothing to call; tokens are still recorded, cost 0.
     "llama3.1:70b": ModelPrice(Decimal(0), Decimal(0)),
     "llama3.1:8b": ModelPrice(Decimal(0), Decimal(0)),

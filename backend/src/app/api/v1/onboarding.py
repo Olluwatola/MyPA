@@ -17,6 +17,7 @@ from ...core.integrations.onboarding import trigger_onboarding_run
 from ...crud.crud_goals import crud_goals
 from ...crud.crud_users import crud_users
 from ...schemas.goal import GoalCreateInternal, GoalRead, SuggestedGoal
+from ...schemas.item_origin import ItemOrigin
 from ...schemas.user import OnboardingStatusRead
 from ..dependencies import get_current_user
 
@@ -108,6 +109,9 @@ async def submit_onboarding_goals(
                         description=suggestion.description,
                         horizon=suggestion.horizon,
                         source="conversation",
+                        # shortcut: no source ref — synthesis clusters many summaries and doesn't carry
+                        # their record ids; carry the cluster's record ids if a link back is wanted.
+                        origin=ItemOrigin(kind="onboarding", occurred_at=datetime.now(UTC)).as_json(),
                     ),
                     schema_to_select=GoalRead,
                     commit=False,

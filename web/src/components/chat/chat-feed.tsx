@@ -58,11 +58,11 @@ export function ChatFeed({ conversationId, liveIds, steps = [], initialMessage, 
     if (lastMessage.role !== "user" || lastFailed) setAwaitingReply(false);
   }, [lastMessage, lastFailed]);
 
-  // Safety net: never spin forever if the reply job dies silently — clear at the backend read-timeout
-  // ceiling (240s). shortcut: a real failure signal over SSE would be better than a timer.
+  // Safety net: never spin forever if the reply job dies silently — clear at the reply jobs' limit
+  // (600s). shortcut: a real failure signal over SSE would be better than a timer.
   useEffect(() => {
     if (!awaitingReply) return;
-    const timer = setTimeout(() => setAwaitingReply(false), 240_000);
+    const timer = setTimeout(() => setAwaitingReply(false), 600_000);
     return () => clearTimeout(timer);
   }, [awaitingReply]);
 

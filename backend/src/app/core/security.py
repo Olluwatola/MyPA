@@ -55,7 +55,9 @@ async def authenticate_user(email: str, password: str, db: AsyncSession) -> dict
 def _encode(user_id: uuid_pkg.UUID, token_type: TokenType, expires_delta: timedelta) -> tuple[str, str]:
     jti = str(uuid_pkg.uuid4())
     expire = datetime.now(UTC) + expires_delta
-    payload = {"sub": str(user_id), "jti": jti, "exp": expire, "type": token_type.value}
+    # `iat` keeps its fraction: a token issued right after a password change must count as newer than it.
+    issued = datetime.now(UTC).timestamp()
+    payload = {"sub": str(user_id), "jti": jti, "iat": issued, "exp": expire, "type": token_type.value}
     encoded_jwt: str = jwt.encode(payload, SECRET_KEY.get_secret_value(), algorithm=ALGORITHM)
     return encoded_jwt, jti
 
@@ -71,7 +73,7 @@ async def create_refresh_token(user_id: uuid_pkg.UUID, expires_delta: timedelta 
 
 
 async def verify_token(token: str, expected_token_type: TokenType, db: AsyncSession) -> TokenPayload | None:
-    """Decode a JWT, check its type, and check it hasn't been blacklisted.
+    """Decode a JWT, check its type, and check it hasn't been blacklisted or outlived by a password change.
 
     The single choke point every protected route goes through.
     """
@@ -89,10 +91,17 @@ async def verify_token(token: str, expected_token_type: TokenType, db: AsyncSess
         return None
 
     is_blacklisted = await crud_token_blacklist.exists(db, jti=payload.jti)
-    if is_blacklisted:
+    if is_blacklisted or await issued_before_password_change(payload, db):
         return None
 
     return payload
+
+
+async def issued_before_password_change(payload: TokenPayload, db: AsyncSession) -> bool:
+    """A password reset or change ends every session started before it."""
+    user = await crud_users.get(db=db, id=uuid_pkg.UUID(payload.sub))
+    changed_at = user.get("password_changed_at") if user else None
+    return changed_at is not None and payload.iat < changed_at.timestamp()
 
 
 async def blacklist_token(payload: TokenPayload, db: AsyncSession) -> None:

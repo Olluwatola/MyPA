@@ -62,3 +62,6 @@ class Message(Base, UUIDMixin, TimestampMixin):
     resolved_option_ids: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True, default=None)
     resolved_text: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     resolved_channel: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
+    # Titles of tasks/goals the chat agent already dealt with for this user turn (1.18), so the later
+    # extraction pass doesn't create them again.
+    handled_titles: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True, default=None)

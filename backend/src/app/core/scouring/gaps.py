@@ -12,9 +12,12 @@ from typing import Any
 
 
 def _timed_busy_spans(
-    events: list[dict[str, Any]], window_start: datetime, window_end: datetime
+    events: list[dict[str, Any]],
+    window_start: datetime,
+    window_end: datetime,
+    blocked: list[tuple[datetime, datetime]],
 ) -> list[tuple[datetime, datetime]]:
-    spans: list[tuple[datetime, datetime]] = []
+    spans: list[tuple[datetime, datetime]] = list(blocked)
     for event in events:
         start = event.get("start", {}).get("dateTime")
         end = event.get("end", {}).get("dateTime")
@@ -36,10 +39,15 @@ def _timed_busy_spans(
 
 
 def free_time_gaps(
-    events: list[dict[str, Any]], window_start: datetime, window_end: datetime, min_minutes: int
+    events: list[dict[str, Any]],
+    window_start: datetime,
+    window_end: datetime,
+    min_minutes: int,
+    blocked: list[tuple[datetime, datetime]] | None = None,
 ) -> list[tuple[datetime, datetime]]:
-    """The free gaps in `[window_start, window_end]` of at least `min_minutes`, earliest first."""
-    busy = _timed_busy_spans(events, window_start, window_end)
+    """The free gaps in `[window_start, window_end]` of at least `min_minutes`, earliest first.
+    `blocked` is time that isn't free for other reasons (asleep, at work)."""
+    busy = _timed_busy_spans(events, window_start, window_end, blocked or [])
     min_gap = timedelta(minutes=min_minutes)
     gaps: list[tuple[datetime, datetime]] = []
     cursor = window_start

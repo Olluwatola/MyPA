@@ -5,12 +5,17 @@ from typing import Any
 
 import httpx
 
+from ...schemas.item_origin import ItemOrigin
+from ..config import settings
+from ..logger import logging
 from ..utils.http_retry import execute_with_retry
 
 CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3"
 CALENDAR_EVENTS_BASE = f"{CALENDAR_API_BASE}/calendars/primary/events"
 
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503})
+
+logger = logging.getLogger(__name__)
 
 
 def _headers(access_token: str) -> dict[str, str]:
@@ -107,13 +112,78 @@ async def calendar_create_event(access_token: str, start: datetime, end: datetim
     return event_id
 
 
+def calendar_event_origin(event: dict[str, Any]) -> ItemOrigin:
+    """Where a task/goal extracted from this event came from (1.17): id, title, start, link."""
+    start = event.get("start", {})
+    return ItemOrigin(
+        kind="calendar",
+        ref=event.get("id"),
+        label=event.get("summary"),
+        occurred_at=start.get("dateTime") or start.get("date"),
+        url=event.get("htmlLink"),
+    )
+
+
+def calendar_updated_at(event: dict[str, Any]) -> datetime | None:
+    """When the event was last written: what "tomorrow" in its description is relative to."""
+    updated = event.get("updated")
+    return datetime.fromisoformat(updated) if updated else None
+
+
+async def calendar_write_event(
+    access_token: str, method: str, event_id: str | None, body: dict[str, Any] | None, *, notify: bool
+) -> dict[str, Any]:
+    """Create (`POST`, no id), change (`PATCH`) or remove (`DELETE`) one event on the primary calendar.
+    `notify` makes Google email the guests. Returns the event, or {} after a delete."""
+    url = CALENDAR_EVENTS_BASE if event_id is None else f"{CALENDAR_EVENTS_BASE}/{event_id}"
+    async with httpx.AsyncClient() as client:
+
+        async def _call() -> httpx.Response:
+            return await client.request(
+                method,
+                url,
+                headers=_headers(access_token),
+                params={"sendUpdates": "all" if notify else "none"},
+                json=body,
+                timeout=30.0,
+            )
+
+        response = await execute_with_retry(_call, retryable_status_codes=RETRYABLE_STATUS_CODES)
+    response.raise_for_status()
+    data: dict[str, Any] = response.json() if response.content else {}
+    return data
+
+
+def capped_title(event: dict[str, Any]) -> str:
+    return _cut(str(event.get("summary", "(no title)")), settings.CALENDAR_FIELD_MAX_CHARS)
+
+
+def capped_guests(guests: list[str]) -> str:
+    """Comma-joined, at most CALENDAR_MAX_ATTENDEES, then how many more there are."""
+    extra = len(guests) - settings.CALENDAR_MAX_ATTENDEES
+    if extra <= 0:
+        return ", ".join(guests)
+    logger.info(f"Calendar event guest list cut: {extra} left out.")
+    return f"{', '.join(guests[: settings.CALENDAR_MAX_ATTENDEES])} +{extra} more"
+
+
+def _cut(text: str, limit: int) -> str:
+    """Cuts at a space where there is one, and logs the count only."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    head = head.rsplit(None, 1)[0] if " " in head else head
+    logger.info(f"Calendar event text cut: {len(text) - len(head)} characters left out.")
+    return head.rstrip() + "…"
+
+
 def parse_calendar_event(event: dict[str, Any]) -> str:
-    summary = event.get("summary", "(no title)")
-    description = event.get("description", "")
-    location = event.get("location", "")
+    summary = capped_title(event)
+    description = _cut(event.get("description", ""), settings.CALENDAR_DESCRIPTION_MAX_CHARS)
+    location = _cut(event.get("location", ""), settings.CALENDAR_FIELD_MAX_CHARS)
     start = event.get("start", {}).get("dateTime") or event.get("start", {}).get("date", "")
     end = event.get("end", {}).get("dateTime") or event.get("end", {}).get("date", "")
-    attendees = ", ".join(a.get("email", "") for a in event.get("attendees", []) if a.get("email"))
+    attendees = capped_guests([a["email"] for a in event.get("attendees", []) if a.get("email")])
 
     parts = [f"Event: {summary}", f"When: {start} - {end}"]
     if location:

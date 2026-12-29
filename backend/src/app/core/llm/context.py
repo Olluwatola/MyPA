@@ -13,7 +13,7 @@ import uuid as uuid_pkg
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...crud.crud_conversations import crud_conversations
@@ -86,7 +86,7 @@ async def assemble_history(
         db=db,
         conversation_id=conversation["id"],
         user_id=user_id,
-        type="text",
+        type__in=["text", "task_confirmation"],
         sort_columns="seq",
         sort_orders="desc",
         limit=settings.CHAT_HISTORY_SCAN_LIMIT,
@@ -128,11 +128,15 @@ async def _fold(existing_summary: str | None, turns: list[dict[str, Any]], user_
 
 
 async def load_preferences(db: AsyncSession, user_id: uuid_pkg.UUID) -> list[str]:
-    """Learned preferences across the user's recent memory-extraction records — their first consumer
-    (N-60). Flattened, de-duplicated newest-first, capped."""
+    """The user's current learned preferences (N-60): the `detail` of each, de-duplicated newest-first,
+    capped. Only active rows that hold one — scanning all recent rows would be mostly email."""
     stmt = (
         select(MemoryExtractionRecord.preferences)
-        .where(MemoryExtractionRecord.user_id == user_id)
+        .where(
+            MemoryExtractionRecord.user_id == user_id,
+            MemoryExtractionRecord.superseded_at.is_(None),
+            func.jsonb_array_length(MemoryExtractionRecord.preferences) > 0,
+        )
         .order_by(MemoryExtractionRecord.created_at.desc())
         .limit(settings.CHAT_HISTORY_SCAN_LIMIT)
     )
@@ -140,7 +144,7 @@ async def load_preferences(db: AsyncSession, user_id: uuid_pkg.UUID) -> list[str
     seen: list[str] = []
     for prefs in rows:
         for pref in prefs or []:
-            text = str(pref).strip()
+            text = str(pref.get("detail") or "").strip()
             if text and text not in seen:
                 seen.append(text)
                 if len(seen) >= settings.CHAT_MAX_PREFERENCES:

@@ -16,7 +16,7 @@ from src.app.core.llm.onboarding_synthesis import (
 )
 from src.app.core.llm.provider import LlmCompletionResult, LlmUsage
 from src.app.core.llm.service import LlmService
-from src.app.schemas.goal import GoalSynthesisResult, SuggestedGoal
+from src.app.schemas.goal import GoalSynthesisResult, SynthesisGoal
 
 MODULE = "src.app.core.llm.onboarding_synthesis"
 VALID_SYNTHESIS_JSON = (
@@ -87,7 +87,12 @@ class TestSynthesizeOnboardingGoals:
             patch(
                 f"{MODULE}.call_goal_synthesis_llm",
                 new=AsyncMock(
-                    return_value=GoalSynthesisResult(suggested_goals=[SuggestedGoal(title="Ship Q3 report")])
+                    return_value=GoalSynthesisResult(
+                        suggested_goals=[
+                            SynthesisGoal(title="Ship Q3 report", items=[1, 2]),
+                            SynthesisGoal(title="Rests on one", items=[1, 1, 7]),
+                        ]
+                    )
                 ),
             ) as mock_call,
         ):

@@ -218,3 +218,9 @@ class ChatMessageCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     content: Annotated[str, Field(min_length=1, max_length=4000)]
+
+
+class MessageExtractionRead(MessageRead):
+    """What the chat extraction job loads; `handled_titles` is internal, not part of the API shape."""
+
+    handled_titles: list[str] | None = None

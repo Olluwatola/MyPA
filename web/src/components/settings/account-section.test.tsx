@@ -1,7 +1,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { navigation } from "@/test/navigation-mock";
 import { renderWithProviders } from "@/test/render";
@@ -15,6 +15,25 @@ async function fillPassword() {
 }
 
 describe("AccountSection", () => {
+  let saved: unknown;
+  beforeEach(() => {
+    saved = undefined;
+    server.use(
+      http.get(`${API}/briefing/settings`, () => HttpResponse.json({ nicknames: "" })),
+      http.patch(`${API}/briefing/settings`, async ({ request }) => {
+        saved = await request.json();
+        return HttpResponse.json(saved as object);
+      }),
+    );
+  });
+
+  it("saves the names people call you when the field loses focus", async () => {
+    renderWithProviders(<AccountSection />);
+    await userEvent.type(await screen.findByLabelText("What people call you"), "Tola, TJ");
+    await userEvent.tab();
+    await waitFor(() => expect(saved).toEqual({ nicknames: "Tola, TJ" }));
+  });
+
   it("shows the signed-in email", async () => {
     renderWithProviders(<AccountSection />);
     expect(await screen.findByText("ada@example.com")).toBeInTheDocument();

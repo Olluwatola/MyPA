@@ -9,6 +9,7 @@ grounded reason alongside each rated field.
 """
 
 import uuid as uuid_pkg
+from datetime import UTC, datetime
 from typing import Any
 
 from arq import Retry
@@ -18,6 +19,7 @@ from ...crud.crud_ai_decision_logs import crud_ai_decision_logs
 from ...crud.crud_tasks import crud_tasks
 from ...crud.crud_users import crud_users
 from ...schemas.ai_decision_log import AiDecisionLogCreateInternal
+from ..briefing.schedule import today_line
 from ..db.database import local_session
 from ..integrations.jobs import _retry_delay_seconds
 from ..items.sticky import TASK_STICKY_FLAGS
@@ -49,7 +51,9 @@ async def guess_task_fields(ctx: dict[str, Any], task_id: str, fields: list[str]
 
         try:
             inputs = await gather_task_priority_inputs(db, user, task)  # commits the read txn before the call
-            guess = await call_task_field_guess_llm(task, still_needed, inputs)
+            guess = await call_task_field_guess_llm(
+                task, still_needed, inputs, today_line(user, datetime.now(UTC))
+            )
         except Exception as exc:
             logger.exception(f"Task field guess failed for task {task_id}; retrying.")
             raise Retry(defer=_retry_delay_seconds(ctx.get("job_try", 1))) from exc

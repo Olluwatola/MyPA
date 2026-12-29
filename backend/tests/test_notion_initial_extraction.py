@@ -1,9 +1,10 @@
 """Unit tests for the new-page orchestrator (Feature 1.10.10 — engine #5 folded into #4): a new
 page is classified per block with `classify_fresh_block` (items-only, no clarification), a cheap
 pre-filter skips non-actionable block types before the high-tier call, and every block — classified,
-skipped, or errored — gets a watermark so the edit path sees it as known."""
+or skipped — gets a watermark; an errored one does not, so a later check retries it."""
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -11,6 +12,7 @@ from uuid6 import uuid7
 
 from src.app.core.notion.client import NotionBlock
 from src.app.core.notion.initial_extraction import run_initial_extraction
+from src.app.core.privacy.redact import Redactor
 from src.app.schemas.notion_classification import NotionExtractedItem, NotionFreshClassificationResult
 
 MODULE = "src.app.core.notion.initial_extraction"
@@ -39,7 +41,7 @@ def _patches():
     audit writes are stubbed so they don't hit the mock DB (asserted in TestNewPageAudit)."""
     with (
         patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=[])) as mock_load,
-        patch(f"{MODULE}.clamp_item", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
+        patch(f"{MODULE}.masked_page_context", new=AsyncMock(return_value=(Redactor(), "page"))),
         patch(f"{MODULE}.record_notion_page_access", new=AsyncMock()),
         patch(f"{MODULE}.record_notion_classification_decision", new=AsyncMock()),
     ):
@@ -49,7 +51,7 @@ def _patches():
 def _sync_mock():
     mock_sync = AsyncMock()
     mock_sync.get = AsyncMock(return_value=None)
-    mock_sync.create = AsyncMock(return_value={"id": uuid7()})
+    mock_sync.create = AsyncMock(return_value=SimpleNamespace(id=uuid7()))
     mock_sync.update = AsyncMock()
     return mock_sync
 
@@ -115,7 +117,7 @@ class TestNewPageFold:
         assert mock_persist.call_args.args[5] == []
 
     @pytest.mark.asyncio
-    async def test_one_failed_classification_does_not_abort_rest_and_block_still_watermarked(self, mock_db):
+    async def test_one_failed_classification_does_not_abort_rest_and_failed_block_is_left_unmarked(self, mock_db):
         blocks = [_block("b1", "task one"), _block("b2", "task two")]
         with (
             patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=blocks)),
@@ -128,9 +130,9 @@ class TestNewPageFold:
         ):
             await run_initial_extraction(mock_db, uuid7(), "token", "page-1")
 
-        # Only the good block persists, but BOTH get a watermark (the failed one via the catch-up loop).
+        # Only the good block persists and is watermarked; the failed one is retried later.
         mock_persist.assert_awaited_once()
-        assert mock_sync.create.await_count == 2
+        assert mock_sync.create.await_count == 1
 
     @pytest.mark.asyncio
     async def test_empty_page_returns_early(self, mock_db):
@@ -153,7 +155,7 @@ class TestNewPageGoalLink:
 
         with (
             patch(f"{MODULE}.load_open_goals", new=AsyncMock(return_value=open_goals)) as mock_load,
-            patch(f"{MODULE}.clamp_item", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
+            patch(f"{MODULE}.masked_page_context", new=AsyncMock(return_value=(Redactor(), "page"))),
             patch(f"{MODULE}.fetch_all_blocks_recursive", new=AsyncMock(return_value=blocks)),
             patch(f"{MODULE}.classify_fresh_block", new=AsyncMock(return_value=result)) as mock_classify,
             patch(f"{MODULE}.persist_notion_block_outcome", new=AsyncMock()) as mock_persist,

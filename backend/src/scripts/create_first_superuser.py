@@ -24,7 +24,7 @@ async def create_first_user(session: AsyncSession) -> None:
         return
 
     admin = User(
-        name=settings.ADMIN_NAME,
+        first_name=settings.ADMIN_NAME,
         email=email,
         hashed_password=get_password_hash(settings.ADMIN_PASSWORD),
         is_superuser=True,

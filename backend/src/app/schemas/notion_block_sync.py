@@ -18,6 +18,7 @@ class NotionBlockSync(TimestampSchema, NotionBlockSyncBase, UUIDSchema):
 
     user_id: uuid_pkg.UUID
     clarification_requested_at: datetime | None = None
+    clarification_summary: str | None = None
 
 
 class NotionBlockSyncRead(BaseModel):
@@ -27,6 +28,7 @@ class NotionBlockSyncRead(BaseModel):
     last_edited_time: datetime
     content_fingerprint: int
     clarification_requested_at: datetime | None = None
+    clarification_summary: str | None = None
     created_at: datetime
 
 
@@ -50,6 +52,7 @@ class NotionBlockSyncUpdateInternal(BaseModel):
     last_edited_time: datetime | None = None
     content_fingerprint: int | None = None
     clarification_requested_at: datetime | None = None
+    clarification_summary: str | None = None
 
 
 class NotionBlockSyncDelete(BaseModel):

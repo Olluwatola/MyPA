@@ -52,24 +52,32 @@ class TestEraseMemory:
 class TestEraseAllMemory:
     @pytest.mark.asyncio
     async def test_returns_count_and_deletes_scoped(self, mock_db, current_user_dict):
-        with patch(f"{MODULE}.crud_memory_extraction_records") as mock_crud:
+        with (
+            patch(f"{MODULE}.crud_memory_extraction_records") as mock_crud,
+            patch(f"{MODULE}.delete_conversations", AsyncMock(return_value=2)) as chats,
+        ):
             mock_crud.count = AsyncMock(return_value=3)
             mock_crud.db_delete = AsyncMock()
             result = await erase_all_memory(current_user=current_user_dict, db=mock_db)
 
-        assert result == {"deleted": 3}
+        assert result == {"deleted": 3, "conversations": 2}
+        chats.assert_awaited_once_with(mock_db, current_user_dict["id"])
         assert mock_crud.db_delete.call_args.kwargs == {
             "db": mock_db,
             "allow_multiple": True,
+            "commit": False,
             "user_id": current_user_dict["id"],
         }
 
     @pytest.mark.asyncio
     async def test_nothing_to_delete_skips_db_delete(self, mock_db, current_user_dict):
-        with patch(f"{MODULE}.crud_memory_extraction_records") as mock_crud:
+        with (
+            patch(f"{MODULE}.crud_memory_extraction_records") as mock_crud,
+            patch(f"{MODULE}.delete_conversations", AsyncMock(return_value=0)),
+        ):
             mock_crud.count = AsyncMock(return_value=0)
             mock_crud.db_delete = AsyncMock()
             result = await erase_all_memory(current_user=current_user_dict, db=mock_db)
 
-        assert result == {"deleted": 0}
+        assert result == {"deleted": 0, "conversations": 0}
         mock_crud.db_delete.assert_not_called()

@@ -2,7 +2,7 @@ import uuid as uuid_pkg
 from datetime import date
 
 from sqlalchemy import Boolean, Date, ForeignKey, String
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..core.db.database import Base
@@ -58,3 +58,8 @@ class Task(Base, UUIDMixin, TimestampMixin, SoftDeleteMixin):
         UUID(as_uuid=True), ForeignKey("goals.id", ondelete="SET NULL"), nullable=True, default=None, index=True
     )
     goal_id_manually_set: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Why the app closed it itself (1.20): "passed" = a past calendar event. Kept after a restore, so it
+    # isn't closed twice.
+    closed_reason: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
+    # Where it came from (1.17): ItemOrigin JSON, written once at create, never overwritten. Null = manual.
+    origin: Mapped[dict | None] = mapped_column(JSONB, nullable=True, default=None)

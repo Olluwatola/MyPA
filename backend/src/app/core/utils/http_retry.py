@@ -8,9 +8,9 @@ Retries two distinct failure modes the same way (same backoff, same attempt budg
   is a non-idempotent, billable POST: a 429 means the request was rejected before taking
   effect (safe to retry), but a 500/502/503 is ambiguous (the provider may have already
   processed and billed it) — retrying risks a duplicate billed call. See decisions-log.md.
-- Transport-level failures (`httpx.TransportError` — connection errors, timeouts): these
-  never reached the provider at all, so retrying carries none of the double-billing risk
-  above.
+- Transport-level failures (`httpx.TransportError`). A connection error never reached the provider.
+  A read timeout did, and may be billed: it is retried anyway, so a stuck model call can be paid for
+  up to four times (decided 2026-12-28).
 """
 
 from collections.abc import Awaitable, Callable
@@ -36,8 +36,7 @@ async def execute_with_retry(
         try:
             response = await fn()
         except httpx.TransportError:
-            # Never reached the provider at all, so retrying carries none of the
-            # double-billing risk a 500/502/503 does — re-raised once attempts run out.
+            # Retried (a read timeout may have been billed, see above), re-raised once attempts run out.
             if attempt == max_retries:
                 raise
             await anyio.sleep(base_backoff_ms / 1000 * 2**attempt)
