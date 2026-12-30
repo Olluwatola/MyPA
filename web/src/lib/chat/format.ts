@@ -1,15 +1,13 @@
 import type { Message } from "./queries";
 
-/** "9:02" — the time under a bubble (design-system §7.1), in the user's timezone, tabular. */
+/** "9:02 AM" — the time under a bubble (design-system §7.1), in the user's timezone, tabular. */
 export function formatTime(iso: string, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-GB", {
+  return new Intl.DateTimeFormat("en-US", {
     timeZone,
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
-  })
-    .format(new Date(iso))
-    .replace(/\s?[ap]m$/i, "");
+  }).format(new Date(iso));
 }
 
 /** "Thursday, 25 September" — the serif heading of a briefing card (design-system §7.1). */
