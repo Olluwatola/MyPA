@@ -34,8 +34,8 @@ describe("MessageList — message types", () => {
       msg({ id: "b", role: "user", content: "Keep Wednesday", created_at: "2026-12-01T09:10:00Z" }),
     ]);
     expect(screen.getByText("Moved to Thursday.")).toBeInTheDocument();
-    expect(screen.getByLabelText(/^MyPA, 9:02: Moved to Thursday\.$/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/^You, 9:10: Keep Wednesday$/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^MyPA, 9:02\sAM: Moved to Thursday\.$/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^You, 9:10\sAM: Keep Wednesday$/)).toBeInTheDocument();
   });
 
   it("renders a briefing as a card with its date, changes, source links and direction pills", () => {
@@ -112,7 +112,7 @@ describe("MessageList — message types", () => {
         resolved_option_id: "1",
       }),
     ]);
-    expect(screen.getByLabelText(/^You, 9:05: The deck$/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^You, 9:05\sAM: The deck$/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Reply:/ })).not.toBeInTheDocument();
   });
 });
@@ -147,7 +147,7 @@ describe("MessageList — write confirmations", () => {
         resolved_option_id: "y",
       }),
     ]);
-    expect(screen.getByLabelText(/^You, 9:05: Yes$/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^You, 9:05\sAM: Yes$/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Reply:/ })).not.toBeInTheDocument();
   });
 
